@@ -9,7 +9,7 @@ static R_QUEUED_LOCK lock_ts_proc = PR_QUEUED_LOCK_INIT;
 static HANDLE ts_hjob = NULL;
 static HANDLE ts_hproc = NULL;
 static HANDLE ts_hstdin_write = NULL;
-static ULONG ts_bridge_pid = 0;
+static volatile LONG ts_bridge_pid = 0;
 static uint16_t ts_ctrl_port = 0;
 static uint16_t ts_tcp_port = 0;
 static uint16_t ts_udp_port = 0;
@@ -247,7 +247,7 @@ BOOLEAN _app_ts_ensure_started ()
 			CloseHandle (ts_hstdin_write);
 			ts_hstdin_write = NULL;
 		}
-		ts_bridge_pid = 0;
+		_InterlockedExchange (&ts_bridge_pid, 0);
 		ts_ctrl_port = 0;
 		ts_tcp_port = 0;
 		ts_udp_port = 0;
@@ -432,7 +432,7 @@ BOOLEAN _app_ts_ensure_started ()
 		ts_hproc = pi.hProcess;
 		ts_hstdin_write = h_stdin_write;
 		h_stdin_write = NULL;
-		ts_bridge_pid = pi.dwProcessId;
+		_InterlockedExchange (&ts_bridge_pid, (LONG)pi.dwProcessId);
 		ts_ctrl_port = cp;
 		ts_tcp_port = tp;
 		ts_udp_port = up;
@@ -471,7 +471,7 @@ VOID _app_ts_shutdown ()
 	ts_ctrl_port = 0;
 	ts_tcp_port = 0;
 	ts_udp_port = 0;
-	ts_bridge_pid = 0;
+	_InterlockedExchange (&ts_bridge_pid, 0);
 
 	if (ts_hstdin_write)
 	{
@@ -510,13 +510,7 @@ BOOLEAN _app_ts_is_available ()
 
 ULONG _app_ts_get_bridge_pid ()
 {
-	ULONG pid;
-
-	_r_queuedlock_acquireshared (&lock_ts_proc);
-	pid = ts_bridge_pid;
-	_r_queuedlock_releaseshared (&lock_ts_proc);
-
-	return pid;
+	return (ULONG)_InterlockedCompareExchange (&ts_bridge_pid, 0, 0);
 }
 
 BOOLEAN _app_ts_get_relay_endpoints (

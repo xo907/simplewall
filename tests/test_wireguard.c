@@ -545,6 +545,116 @@ static void test_relay_tcp_and_udp_packet_builders (void)
 	printf ("  [PASS] Tailscale transparent TCP endpoint rewrite & IPv4/IPv6 UDP packet builder\n");
 }
 
+typedef struct _LSO_CAPTURE
+{
+	uint8_t reassembled[8192];
+	size_t total_payload;
+	size_t seg_count;
+	uint32_t expected_seq;
+	uint16_t max_mtu;
+	bool saw_fin_early;
+	bool saw_fin_last;
+} LSO_CAPTURE;
+
+static void lso_test_cb (uint8_t *seg, size_t seg_len, void *ctx)
+{
+	LSO_CAPTURE *cap = (LSO_CAPTURE *)ctx;
+	uint8_t ver = (seg[0] >> 4) & 0x0Fu;
+	size_t ip_len = (ver == 4) ? ((size_t)(seg[0] & 0x0Fu) * 4u) : 40u;
+	size_t tcp_len = (size_t)((seg[ip_len + 12] >> 4) & 0x0Fu) * 4u;
+	size_t hdr_len = ip_len + tcp_len;
+	size_t plen = seg_len - hdr_len;
+
+	assert (seg_len <= cap->max_mtu);
+	if (ver == 4)
+	{
+		assert (wg_checksum_rfc1071 (seg, ip_len) == 0);
+		assert ((size_t)(((uint16_t)seg[2] << 8) | seg[3]) == seg_len);
+	}
+	else
+	{
+		assert ((size_t)(((uint16_t)seg[4] << 8) | seg[5]) == seg_len - 40u);
+	}
+
+	uint32_t seq = ((uint32_t)seg[ip_len + 4] << 24) | ((uint32_t)seg[ip_len + 5] << 16) |
+		((uint32_t)seg[ip_len + 6] << 8) | (uint32_t)seg[ip_len + 7];
+	assert (seq == cap->expected_seq);
+	cap->expected_seq += (uint32_t)plen;
+
+	uint8_t flags = seg[ip_len + 13];
+	if (flags & 0x01u)
+	{
+		if (cap->total_payload + plen < 4500u)
+			cap->saw_fin_early = true;
+		else
+			cap->saw_fin_last = true;
+	}
+
+	memcpy (cap->reassembled + cap->total_payload, seg + hdr_len, plen);
+	cap->total_payload += plen;
+	cap->seg_count++;
+}
+
+static void test_lso_tcp_segmentation (void)
+{
+	// IPv4 LSO packet with TotalLength == 0 and 4500-byte payload (like a TLS cert chain)
+	uint8_t pkt4[40 + 4500];
+	memset (pkt4, 0, sizeof (pkt4));
+	pkt4[0] = 0x45;
+	pkt4[2] = 0; pkt4[3] = 0; // Windows LSO leaves IPv4 TotalLength == 0!
+	pkt4[4] = 0x12; pkt4[5] = 0x34;
+	pkt4[8] = 64;
+	pkt4[9] = 6; // TCP
+	pkt4[12] = 10; pkt4[13] = 0; pkt4[14] = 0; pkt4[15] = 2;
+	pkt4[16] = 1; pkt4[17] = 1; pkt4[18] = 1; pkt4[19] = 1;
+	pkt4[20] = 0x01; pkt4[21] = 0xBB; // src 443
+	pkt4[22] = 0xD0; pkt4[23] = 0x01; // dst 53249
+	pkt4[24] = 0x00; pkt4[25] = 0x00; pkt4[26] = 0x10; pkt4[27] = 0x00; // seq 0x1000
+	pkt4[32] = 0x50; // 20-byte TCP hdr
+	pkt4[33] = 0x19; // ACK | PSH | FIN
+
+	for (size_t i = 0; i < 4500; i++)
+		pkt4[40 + i] = (uint8_t)(i * 31u + 7u);
+
+	LSO_CAPTURE cap = {0};
+	cap.expected_seq = 0x1000u;
+	cap.max_mtu = 1420u;
+
+	assert (wg_tcp_segment_lso (pkt4, sizeof (pkt4), 1420u, lso_test_cb, &cap));
+	assert (cap.seg_count == 4); // ceil(4500 / 1380) = 4
+	assert (cap.total_payload == 4500u);
+	assert (!cap.saw_fin_early && cap.saw_fin_last);
+	assert (memcmp (cap.reassembled, pkt4 + 40, 4500u) == 0);
+
+	// IPv6 LSO packet with PayloadLength == 0 and 4500-byte payload
+	uint8_t pkt6[60 + 4500];
+	memset (pkt6, 0, sizeof (pkt6));
+	pkt6[0] = 0x60;
+	pkt6[4] = 0; pkt6[5] = 0; // LSO zero PayloadLength
+	pkt6[6] = 6; // TCP
+	pkt6[7] = 64;
+	pkt6[8] = 0x26; pkt6[23] = 1;
+	pkt6[24] = 0x20; pkt6[39] = 2;
+	pkt6[40] = 0x01; pkt6[41] = 0xBB;
+	pkt6[42] = 0xD0; pkt6[43] = 0x02;
+	pkt6[44] = 0x00; pkt6[45] = 0x01; pkt6[46] = 0x00; pkt6[47] = 0x00; // seq 0x10000
+	pkt6[52] = 0x50;
+	pkt6[53] = 0x19; // ACK | PSH | FIN
+	for (size_t i = 0; i < 4500; i++)
+		pkt6[60 + i] = (uint8_t)(i * 17u + 3u);
+
+	LSO_CAPTURE cap6 = {0};
+	cap6.expected_seq = 0x10000u;
+	cap6.max_mtu = 1480u;
+	assert (wg_tcp_segment_lso (pkt6, sizeof (pkt6), 1480u, lso_test_cb, &cap6));
+	assert (cap6.seg_count == 4); // ceil(4500 / 1420) = 4
+	assert (cap6.total_payload == 4500u);
+	assert (!cap6.saw_fin_early && cap6.saw_fin_last);
+	assert (memcmp (cap6.reassembled, pkt6 + 60, 4500u) == 0);
+
+	printf ("  [PASS] IPv4/IPv6 LSO TCP segmentation & zero-length header repair\n");
+}
+
 int main (void)
 {
 	printf ("Running WireGuard core unit tests...\n");
@@ -559,6 +669,7 @@ int main (void)
 	test_tailscale_json_parser ();
 	test_rule_ip_domain_and_dns_parser ();
 	test_relay_tcp_and_udp_packet_builders ();
+	test_lso_tcp_segmentation ();
 	printf ("All WireGuard core unit tests PASSED!\n");
 	return 0;
 }

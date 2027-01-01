@@ -180,6 +180,22 @@ bool wg_build_udp_packet (
 	size_t *out_len
 );
 
+typedef void (*WG_SEGMENT_CALLBACK)(
+	uint8_t *seg,
+	size_t seg_len,
+	void *ctx
+);
+
+// Split oversized Windows LSO/TSO IPv4/IPv6 TCP packets into <= max_mtu segments (also repairs LSO TotalLength==0).
+// Calls cb(seg, seg_len, ctx) for each segment with recomputed IP/TCP checksums.
+bool wg_tcp_segment_lso (
+	uint8_t *pkt,
+	size_t pkt_len,
+	uint16_t max_mtu,
+	WG_SEGMENT_CALLBACK cb,
+	void *ctx
+);
+
 #ifdef __cplusplus
 }
 #endif

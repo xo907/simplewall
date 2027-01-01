@@ -27,14 +27,21 @@ import (
 )
 
 var (
-	srvMu        sync.Mutex
-	srv          *tsnet.Server
-	lc           *local.Client
-	backendState = "Starting"
-	authURL      = ""
-	urlRegexp    = regexp.MustCompile(`https://login\.tailscale\.com/[^\s"'<>]+`)
-	tokenHex     string
-	tokenRaw     []byte
+	srvMu         sync.Mutex
+	srv           *tsnet.Server
+	lc            *local.Client
+	backendState  = "Starting"
+	authURL       = ""
+	exitNodeHasV6 = true
+	urlRegexp     = regexp.MustCompile(`https://login\.tailscale\.com/[^\s"'<>]+`)
+	tokenHex      string
+	tokenRaw      []byte
+	tcpBufPool    = sync.Pool{
+		New: func() any {
+			b := make([]byte, 256*1024)
+			return &b
+		},
+	}
 )
 
 func watchBus(ctx context.Context, client *local.Client) {
@@ -217,19 +224,45 @@ func startControlHTTP() (int, error) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		st, err := client.Status(ctx)
-		cancel()
-		if err != nil || st == nil {
-			http.Error(w, "status failed", http.StatusInternalServerError)
+		defer cancel()
+		if st, err := client.Status(ctx); err == nil && st != nil {
+			for _, peer := range st.Peer {
+				if peer != nil && peer.ExitNode {
+					hasV6 := false
+					if peer.AllowedIPs != nil {
+						for i := 0; i < peer.AllowedIPs.Len(); i++ {
+							p := peer.AllowedIPs.At(i)
+							if p.Bits() == 0 && p.Addr().Is6() {
+								hasV6 = true
+								break
+							}
+						}
+					}
+					if !hasV6 && peer.PrimaryRoutes != nil {
+						for i := 0; i < peer.PrimaryRoutes.Len(); i++ {
+							p := peer.PrimaryRoutes.At(i)
+							if p.Bits() == 0 && p.Addr().Is6() {
+								hasV6 = true
+								break
+							}
+						}
+					}
+					srvMu.Lock()
+					exitNodeHasV6 = hasV6
+					srvMu.Unlock()
+					break
+				}
+			}
+			data, err := json.Marshal(st)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(data)
 			return
 		}
-		data, err := json.Marshal(st)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
+		http.Error(w, "status failed", http.StatusInternalServerError)
 	})
 
 	mux.HandleFunc("/exit-node", func(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +297,7 @@ func startControlHTTP() (int, error) {
 		}
 
 		var matchedID tailcfg.StableNodeID
+		hasV6 := true
 		if st, err := client.Status(ctx); err == nil && st != nil {
 			for _, peer := range st.Peer {
 				if peer == nil || !peer.ExitNodeOption {
@@ -272,6 +306,26 @@ func startControlHTTP() (int, error) {
 				for _, ip := range peer.TailscaleIPs {
 					if ip.String() == target {
 						matchedID = peer.ID
+						// Check whether this exit node advertises IPv6 default route (::/0)
+						hasV6 = false
+						if peer.AllowedIPs != nil {
+							for i := 0; i < peer.AllowedIPs.Len(); i++ {
+								p := peer.AllowedIPs.At(i)
+								if p.Bits() == 0 && p.Addr().Is6() {
+									hasV6 = true
+									break
+								}
+							}
+						}
+						if !hasV6 && peer.PrimaryRoutes != nil {
+							for i := 0; i < peer.PrimaryRoutes.Len(); i++ {
+								p := peer.PrimaryRoutes.At(i)
+								if p.Bits() == 0 && p.Addr().Is6() {
+									hasV6 = true
+									break
+								}
+							}
+						}
 						break
 					}
 				}
@@ -280,6 +334,10 @@ func startControlHTTP() (int, error) {
 				}
 			}
 		}
+
+		srvMu.Lock()
+		exitNodeHasV6 = hasV6
+		srvMu.Unlock()
 
 		var mp *ipn.MaskedPrefs
 		if matchedID != "" {
@@ -323,6 +381,8 @@ func handleTCPRelayConn(c net.Conn) {
 
 	if tc, ok := c.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(1 << 20)
+		_ = tc.SetWriteBuffer(1 << 20)
 	}
 
 	var hdr [35]byte
@@ -347,17 +407,19 @@ func handleTCPRelayConn(c net.Conn) {
 		return
 	}
 	dstPort := binary.BigEndian.Uint16(hdr[33:35])
-	dst := net.JoinHostPort(dstIP.String(), strconv.Itoa(int(dstPort)))
 
 	srvMu.Lock()
 	s := srv
+	v6OK := exitNodeHasV6
 	srvMu.Unlock()
-	if s == nil {
+	if s == nil || (af == 6 && !v6OK) {
+		// Fail fast on IPv6 when exit node doesn't route ::/0 so browser Happy Eyeballs switches to IPv4 in <1ms
 		_, _ = c.Write([]byte{1})
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	dst := net.JoinHostPort(dstIP.String(), strconv.Itoa(int(dstPort)))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	up, err := s.Dial(ctx, "tcp", dst)
 	cancel()
 	if err != nil {
@@ -372,14 +434,18 @@ func handleTCPRelayConn(c net.Conn) {
 
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(up, c)
+		bp := tcpBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(up, c, *bp)
+		tcpBufPool.Put(bp)
 		if cw, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(c, up)
+		bp := tcpBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(c, up, *bp)
+		tcpBufPool.Put(bp)
 		if tc, ok := c.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
@@ -415,9 +481,18 @@ type udpFlow struct {
 	af         byte
 	origDstIP  [16]byte
 	origDstP   uint16
-	conn       net.Conn
+	idleLimit  int64
+	txCh       chan []byte
+	closeOnce  sync.Once
+	closedCh   chan struct{}
 	clientAddr *net.UDPAddr
 	lastSeen   int64
+}
+
+func (f *udpFlow) stop() {
+	f.closeOnce.Do(func() {
+		close(f.closedCh)
+	})
 }
 
 func startUDPRelay() (int, error) {
@@ -425,6 +500,8 @@ func startUDPRelay() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	_ = pc.SetReadBuffer(4 << 20)
+	_ = pc.SetWriteBuffer(4 << 20)
 
 	var mu sync.Mutex
 	flows := make(map[uint32]*udpFlow)
@@ -432,12 +509,12 @@ func startUDPRelay() (int, error) {
 	// Idle flow reaper
 	go func() {
 		for {
-			time.Sleep(15 * time.Second)
+			time.Sleep(10 * time.Second)
 			now := time.Now().Unix()
 			mu.Lock()
 			for id, f := range flows {
-				if now-f.lastSeen > 90 {
-					_ = f.conn.Close()
+				if now-f.lastSeen > f.idleLimit {
+					f.stop()
 					delete(flows, id)
 				}
 			}
@@ -463,7 +540,9 @@ func startUDPRelay() (int, error) {
 			var origDst [16]byte
 			copy(origDst[:], buf[21:37])
 			dstPort := binary.BigEndian.Uint16(buf[37:39])
-			payload := buf[39:n]
+
+			payload := make([]byte, n-39)
+			copy(payload, buf[39:n])
 
 			mu.Lock()
 			f := flows[flowID]
@@ -490,20 +569,19 @@ func startUDPRelay() (int, error) {
 						dialIP = net.ParseIP("2606:4700:4700::1111")
 					}
 				}
-				dst := net.JoinHostPort(dialIP.String(), strconv.Itoa(int(dstPort)))
 
 				srvMu.Lock()
 				s := srv
+				v6OK := exitNodeHasV6
 				srvMu.Unlock()
-				if s == nil {
+				if s == nil || (af == 6 && !v6OK) {
 					continue
 				}
 
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				uconn, err := s.Dial(ctx, "udp", dst)
-				cancel()
-				if err != nil {
-					continue
+				dst := net.JoinHostPort(dialIP.String(), strconv.Itoa(int(dstPort)))
+				idleLim := int64(60)
+				if dstPort == 53 {
+					idleLim = 15
 				}
 
 				nf := &udpFlow{
@@ -511,61 +589,94 @@ func startUDPRelay() (int, error) {
 					af:         af,
 					origDstIP:  origDst,
 					origDstP:   dstPort,
-					conn:       uconn,
+					idleLimit:  idleLim,
+					txCh:       make(chan []byte, 64),
+					closedCh:   make(chan struct{}),
 					clientAddr: caddr,
 					lastSeen:   time.Now().Unix(),
 				}
 
 				mu.Lock()
 				if old := flows[flowID]; old != nil {
-					_ = old.conn.Close()
+					old.stop()
 				}
 				flows[flowID] = nf
 				mu.Unlock()
 				f = nf
 
-				go func(fl *udpFlow) {
-					rbuf := make([]byte, 65535)
-					for {
-						_ = fl.conn.SetReadDeadline(time.Now().Add(95 * time.Second))
-						rn, err := fl.conn.Read(rbuf[23:])
-						if err != nil {
-							var ne net.Error
-							if errors.As(err, &ne) && ne.Timeout() {
-								mu.Lock()
-								idle := time.Now().Unix() - fl.lastSeen
-								mu.Unlock()
-								if idle <= 90 {
-									continue
-								}
-							}
-							break
-						}
-						if rn <= 0 {
-							continue
-						}
-						binary.LittleEndian.PutUint32(rbuf[0:4], fl.flowID)
-						rbuf[4] = fl.af
-						copy(rbuf[5:21], fl.origDstIP[:])
-						binary.BigEndian.PutUint16(rbuf[21:23], fl.origDstP)
-
+				// Dial & pump asynchronously so new UDP/DNS/QUIC flows NEVER block the UDP relay loop!
+				go func(fl *udpFlow, dialDst string, ts *tsnet.Server) {
+					defer func() {
 						mu.Lock()
-						fl.lastSeen = time.Now().Unix()
-						destClient := fl.clientAddr
+						if flows[fl.flowID] == fl {
+							delete(flows, fl.flowID)
+						}
 						mu.Unlock()
+						fl.stop()
+					}()
 
-						_, _ = pc.WriteToUDP(rbuf[:23+rn], destClient)
+					ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+					uconn, err := ts.Dial(ctx, "udp", dialDst)
+					cancel()
+					if err != nil {
+						return
 					}
-					mu.Lock()
-					if flows[fl.flowID] == fl {
-						delete(flows, fl.flowID)
+					defer uconn.Close()
+
+					// Reader goroutine: exit node -> simplewall
+					go func() {
+						rbuf := make([]byte, 65535)
+						for {
+							_ = uconn.SetReadDeadline(time.Now().Add(time.Duration(fl.idleLimit+5) * time.Second))
+							rn, err := uconn.Read(rbuf[23:])
+							if err != nil {
+								var ne net.Error
+								if errors.As(err, &ne) && ne.Timeout() {
+									mu.Lock()
+									idle := time.Now().Unix() - fl.lastSeen
+									mu.Unlock()
+									if idle <= fl.idleLimit {
+										continue
+									}
+								}
+								fl.stop()
+								return
+							}
+							if rn <= 0 {
+								continue
+							}
+							binary.LittleEndian.PutUint32(rbuf[0:4], fl.flowID)
+							rbuf[4] = fl.af
+							copy(rbuf[5:21], fl.origDstIP[:])
+							binary.BigEndian.PutUint16(rbuf[21:23], fl.origDstP)
+
+							mu.Lock()
+							fl.lastSeen = time.Now().Unix()
+							destClient := fl.clientAddr
+							mu.Unlock()
+
+							_, _ = pc.WriteToUDP(rbuf[:23+rn], destClient)
+						}
+					}()
+
+					// Writer loop: simplewall -> exit node
+					for {
+						select {
+						case <-fl.closedCh:
+							return
+						case p := <-fl.txCh:
+							if _, err := uconn.Write(p); err != nil {
+								return
+							}
+						}
 					}
-					mu.Unlock()
-					_ = fl.conn.Close()
-				}(nf)
+				}(nf, dst, s)
 			}
 
-			_, _ = f.conn.Write(payload)
+			select {
+			case f.txCh <- payload:
+			default:
+			}
 		}
 	}()
 

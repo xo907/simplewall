@@ -917,17 +917,32 @@ static uint32_t checksum_add (
 	size_t len
 )
 {
+	uint64_t acc = sum;
+
+	while (len >= 8)
+	{
+		acc += ((uint64_t)data[0] << 8) | (uint64_t)data[1];
+		acc += ((uint64_t)data[2] << 8) | (uint64_t)data[3];
+		acc += ((uint64_t)data[4] << 8) | (uint64_t)data[5];
+		acc += ((uint64_t)data[6] << 8) | (uint64_t)data[7];
+		data += 8;
+		len -= 8;
+	}
+
 	while (len >= 2)
 	{
-		sum += ((uint32_t)data[0] << 8) | (uint32_t)data[1];
+		acc += ((uint64_t)data[0] << 8) | (uint64_t)data[1];
 		data += 2;
 		len -= 2;
 	}
 
 	if (len == 1)
-		sum += ((uint32_t)data[0] << 8);
+		acc += ((uint64_t)data[0] << 8);
 
-	return sum;
+	while (acc >> 32)
+		acc = (acc & 0xFFFFFFFFULL) + (acc >> 32);
+
+	return (uint32_t)acc;
 }
 
 static uint16_t checksum_fold (
@@ -1056,6 +1071,17 @@ bool wg_packet_recalc_checksums (
 		if (ihl < 20u || ihl > pkt_len)
 			return false;
 
+		// Repair Windows LSO/TSO zero TotalLength before computing IPv4 checksum
+		if (pkt_len <= 65535u)
+		{
+			uint16_t cur_tot = (uint16_t)(((uint16_t)pkt[2] << 8) | (uint16_t)pkt[3]);
+			if (cur_tot == 0 || cur_tot != (uint16_t)pkt_len)
+			{
+				pkt[2] = (uint8_t)(pkt_len >> 8);
+				pkt[3] = (uint8_t)(pkt_len & 0xFFu);
+			}
+		}
+
 		// Recompute IPv4 header checksum
 		pkt[10] = 0;
 		pkt[11] = 0;
@@ -1115,6 +1141,18 @@ bool wg_packet_recalc_checksums (
 	{
 		if (pkt_len < 40u)
 			return false;
+
+		// Repair Windows LSO/TSO zero IPv6 PayloadLength
+		if (pkt_len - 40u <= 65535u)
+		{
+			uint16_t want_pl = (uint16_t)(pkt_len - 40u);
+			uint16_t cur_pl = (uint16_t)(((uint16_t)pkt[4] << 8) | (uint16_t)pkt[5]);
+			if (cur_pl == 0 || cur_pl != want_pl)
+			{
+				pkt[4] = (uint8_t)(want_pl >> 8);
+				pkt[5] = (uint8_t)(want_pl & 0xFFu);
+			}
+		}
 
 		uint8_t proto = pkt[6];
 		size_t l4_len = pkt_len - 40u;
@@ -1455,5 +1493,153 @@ bool wg_build_udp_packet (
 		return false;
 
 	*out_len = total_len;
+	return true;
+}
+
+bool wg_tcp_segment_lso (
+	uint8_t *pkt,
+	size_t pkt_len,
+	uint16_t max_mtu,
+	WG_SEGMENT_CALLBACK cb,
+	void *ctx
+)
+{
+	uint8_t ver;
+	size_t ip_hdr_len;
+	uint8_t proto;
+
+	if (!pkt || pkt_len < 20u || !cb)
+		return false;
+
+	if (max_mtu < 576u)
+		max_mtu = 576u;
+
+	ver = (pkt[0] >> 4) & 0x0Fu;
+
+	if (ver == 4)
+	{
+		ip_hdr_len = (size_t)(pkt[0] & 0x0Fu) * 4u;
+		if (ip_hdr_len < 20u || ip_hdr_len > pkt_len)
+			return false;
+		proto = pkt[9];
+	}
+	else if (ver == 6)
+	{
+		if (pkt_len < 40u)
+			return false;
+		ip_hdr_len = 40u;
+		proto = pkt[6];
+	}
+	else
+	{
+		return false;
+	}
+
+	if (proto != 6u || pkt_len <= (size_t)max_mtu)
+	{
+		// Repair zero LSO IP length if needed, then emit single packet
+		if (ver == 4 && pkt_len <= 65535u)
+		{
+			uint16_t cur_tot = (uint16_t)(((uint16_t)pkt[2] << 8) | (uint16_t)pkt[3]);
+			if (cur_tot == 0)
+			{
+				pkt[2] = (uint8_t)(pkt_len >> 8);
+				pkt[3] = (uint8_t)(pkt_len & 0xFFu);
+				wg_packet_recalc_checksums (pkt, pkt_len);
+			}
+		}
+		else if (ver == 6 && pkt_len - 40u <= 65535u)
+		{
+			uint16_t cur_pl = (uint16_t)(((uint16_t)pkt[4] << 8) | (uint16_t)pkt[5]);
+			if (cur_pl == 0 && pkt_len > 40u)
+			{
+				uint16_t pl = (uint16_t)(pkt_len - 40u);
+				pkt[4] = (uint8_t)(pl >> 8);
+				pkt[5] = (uint8_t)(pl & 0xFFu);
+				wg_packet_recalc_checksums (pkt, pkt_len);
+			}
+		}
+
+		cb (pkt, pkt_len, ctx);
+		return true;
+	}
+
+	if (ip_hdr_len + 20u > pkt_len)
+		return false;
+
+	const uint8_t *tcp = pkt + ip_hdr_len;
+	size_t tcp_hdr_len = (size_t)((tcp[12] >> 4) & 0x0Fu) * 4u;
+
+	if (tcp_hdr_len < 20u || ip_hdr_len + tcp_hdr_len > pkt_len)
+		return false;
+
+	size_t hdr_total = ip_hdr_len + tcp_hdr_len;
+	size_t payload_len = pkt_len - hdr_total;
+
+	if (payload_len == 0 || (size_t)max_mtu <= hdr_total || (size_t)max_mtu > 2048u)
+	{
+		wg_packet_recalc_checksums (pkt, pkt_len);
+		cb (pkt, pkt_len, ctx);
+		return true;
+	}
+
+	size_t max_seg_payload = (size_t)max_mtu - hdr_total;
+	uint16_t ip_id = (ver == 4) ? (uint16_t)(((uint16_t)pkt[4] << 8) | (uint16_t)pkt[5]) : 0u;
+	uint32_t base_seq = ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) | ((uint32_t)tcp[6] << 8) | (uint32_t)tcp[7];
+	uint8_t base_flags = tcp[13];
+
+	uint8_t seg_buf[2048];
+	size_t off = 0;
+	uint16_t seg_idx = 0;
+
+	while (off < payload_len)
+	{
+		size_t chunk = payload_len - off;
+		if (chunk > max_seg_payload)
+			chunk = max_seg_payload;
+
+		bool is_first = (off == 0);
+		bool is_last = (off + chunk >= payload_len);
+		size_t seg_len = hdr_total + chunk;
+
+		memcpy (seg_buf, pkt, hdr_total);
+		memcpy (seg_buf + hdr_total, pkt + hdr_total + off, chunk);
+
+		if (ver == 4)
+		{
+			uint16_t new_id = (uint16_t)(ip_id + seg_idx);
+			seg_buf[2] = (uint8_t)(seg_len >> 8);
+			seg_buf[3] = (uint8_t)(seg_len & 0xFFu);
+			seg_buf[4] = (uint8_t)(new_id >> 8);
+			seg_buf[5] = (uint8_t)(new_id & 0xFFu);
+		}
+		else
+		{
+			uint16_t pl = (uint16_t)(seg_len - 40u);
+			seg_buf[4] = (uint8_t)(pl >> 8);
+			seg_buf[5] = (uint8_t)(pl & 0xFFu);
+		}
+
+		uint8_t *seg_tcp = seg_buf + ip_hdr_len;
+		uint32_t new_seq = base_seq + (uint32_t)off;
+		seg_tcp[4] = (uint8_t)(new_seq >> 24);
+		seg_tcp[5] = (uint8_t)((new_seq >> 16) & 0xFFu);
+		seg_tcp[6] = (uint8_t)((new_seq >> 8) & 0xFFu);
+		seg_tcp[7] = (uint8_t)(new_seq & 0xFFu);
+
+		uint8_t flags = base_flags;
+		if (!is_last)
+			flags &= (uint8_t)~(0x01u | 0x08u); // clear FIN, PSH on non-final segments
+		if (!is_first)
+			flags &= (uint8_t)~(0x02u | 0x80u); // clear SYN, CWR on subsequent segments
+		seg_tcp[13] = flags;
+
+		wg_packet_recalc_checksums (seg_buf, seg_len);
+		cb (seg_buf, seg_len, ctx);
+
+		off += chunk;
+		seg_idx++;
+	}
+
 	return true;
 }
