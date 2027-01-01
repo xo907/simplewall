@@ -1328,3 +1328,132 @@ bool wg_nat_rewrite_inbound (
 
 	return wg_packet_recalc_checksums (pkt, pkt_len);
 }
+
+bool wg_tcp_rewrite_endpoints (
+	uint8_t *pkt,
+	size_t pkt_len,
+	const uint8_t *new_src_ip,
+	uint16_t new_src_port,
+	const uint8_t *new_dst_ip,
+	uint16_t new_dst_port
+)
+{
+	uint8_t ver;
+	size_t ip_hdr_len;
+	uint8_t proto;
+	uint8_t *l4;
+
+	if (!pkt || pkt_len < 40u || !new_src_ip || !new_dst_ip)
+		return false;
+
+	ver = (pkt[0] >> 4) & 0x0Fu;
+
+	if (ver == 4)
+	{
+		ip_hdr_len = (size_t)(pkt[0] & 0x0Fu) * 4u;
+
+		if (ip_hdr_len < 20u || ip_hdr_len + 20u > pkt_len)
+			return false;
+
+		proto = pkt[9];
+		if (proto != 6u)
+			return false;
+
+		memcpy (pkt + 12, new_src_ip, 4);
+		memcpy (pkt + 16, new_dst_ip, 4);
+	}
+	else if (ver == 6)
+	{
+		if (pkt_len < 60u)
+			return false;
+
+		ip_hdr_len = 40u;
+		proto = pkt[6];
+		if (proto != 6u)
+			return false;
+
+		memcpy (pkt + 8, new_src_ip, 16);
+		memcpy (pkt + 24, new_dst_ip, 16);
+	}
+	else
+	{
+		return false;
+	}
+
+	l4 = pkt + ip_hdr_len;
+	l4[0] = (uint8_t)(new_src_port >> 8);
+	l4[1] = (uint8_t)(new_src_port & 0xFFu);
+	l4[2] = (uint8_t)(new_dst_port >> 8);
+	l4[3] = (uint8_t)(new_dst_port & 0xFFu);
+
+	return wg_packet_recalc_checksums (pkt, pkt_len);
+}
+
+bool wg_build_udp_packet (
+	uint8_t *out_buf,
+	size_t out_cap,
+	bool is_ipv6,
+	const uint8_t *src_ip,
+	uint16_t src_port,
+	const uint8_t *dst_ip,
+	uint16_t dst_port,
+	const uint8_t *payload,
+	size_t payload_len,
+	size_t *out_len
+)
+{
+	size_t ip_len = is_ipv6 ? 40u : 20u;
+	size_t udp_len = 8u + payload_len;
+	size_t total_len = ip_len + udp_len;
+	uint8_t *udp;
+
+	if (!out_buf || !src_ip || !dst_ip || !out_len)
+		return false;
+
+	if (payload_len > 0 && !payload)
+		return false;
+
+	if (udp_len > 65535u || total_len > 65535u || total_len > out_cap)
+		return false;
+
+	memset (out_buf, 0, ip_len + 8u);
+
+	if (!is_ipv6)
+	{
+		out_buf[0] = 0x45u; // IPv4, IHL=5 (20 bytes)
+		out_buf[2] = (uint8_t)(total_len >> 8);
+		out_buf[3] = (uint8_t)(total_len & 0xFFu);
+		out_buf[6] = 0x40u; // DF
+		out_buf[8] = 64u;   // TTL
+		out_buf[9] = 17u;   // UDP
+		memcpy (out_buf + 12, src_ip, 4);
+		memcpy (out_buf + 16, dst_ip, 4);
+	}
+	else
+	{
+		out_buf[0] = 0x60u; // IPv6
+		out_buf[4] = (uint8_t)(udp_len >> 8);
+		out_buf[5] = (uint8_t)(udp_len & 0xFFu);
+		out_buf[6] = 17u;   // Next Header: UDP
+		out_buf[7] = 64u;   // Hop Limit
+		memcpy (out_buf + 8, src_ip, 16);
+		memcpy (out_buf + 24, dst_ip, 16);
+	}
+
+	udp = out_buf + ip_len;
+	udp[0] = (uint8_t)(src_port >> 8);
+	udp[1] = (uint8_t)(src_port & 0xFFu);
+	udp[2] = (uint8_t)(dst_port >> 8);
+	udp[3] = (uint8_t)(dst_port & 0xFFu);
+	udp[4] = (uint8_t)(udp_len >> 8);
+	udp[5] = (uint8_t)(udp_len & 0xFFu);
+
+	if (payload_len > 0)
+		memcpy (udp + 8u, payload, payload_len);
+
+	if (!wg_packet_recalc_checksums (out_buf, total_len))
+		return false;
+
+	*out_len = total_len;
+	return true;
+}

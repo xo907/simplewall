@@ -62,8 +62,13 @@ BOOLEAN _app_ts_is_tailscale_app (
 	_In_ ULONG app_hash
 );
 
-// Add WFP allow filters for tailscaled.exe when a Tailscale exit node is enabled
+// Add WFP allow filters for tailscaled.exe and simplewall relay when a Tailscale exit node is enabled
 VOID _app_ts_createwfpfilters (
 	_In_ HANDLE engine_handle,
 	_Inout_ PR_ARRAY guids
+);
+
+// Raise/restore Tailscale interface and default-route metrics so unassigned Windows apps stay on the physical NIC
+VOID _app_ts_set_route_deprioritized (
+	_In_ BOOLEAN deprioritize
 );

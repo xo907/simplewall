@@ -501,6 +501,50 @@ static void test_rule_ip_domain_and_dns_parser (void)
 	printf ("  [PASS] IP/CIDR/Range/Port rule matcher, domain wildcards & DNS response parser\n");
 }
 
+static void test_relay_tcp_and_udp_packet_builders (void)
+{
+	// 1. Test IPv4 TCP endpoint rewrite (client -> local relay -> client)
+	uint8_t tcp4[44] = {0};
+	tcp4[0] = 0x45;
+	tcp4[2] = 0; tcp4[3] = 44;
+	tcp4[8] = 64;
+	tcp4[9] = 6; // TCP
+	tcp4[12] = 192; tcp4[13] = 168; tcp4[14] = 1; tcp4[15] = 50;
+	tcp4[16] = 34; tcp4[17] = 160; tcp4[18] = 111; tcp4[19] = 145;
+	tcp4[20] = 0xD4; tcp4[21] = 0x31; // src port 54321
+	tcp4[22] = 0x01; tcp4[23] = 0xBB; // dst port 443
+	tcp4[32] = 0x50; // data offset 20 bytes
+	tcp4[33] = 0x02; // SYN
+	memcpy (tcp4 + 40, "test", 4);
+
+	const uint8_t orig_src[4] = {192, 168, 1, 50};
+	const uint8_t orig_dst[4] = {34, 160, 111, 145};
+	assert (wg_tcp_rewrite_endpoints (tcp4, sizeof (tcp4), orig_dst, 54321, orig_src, 49152));
+	assert (memcmp (tcp4 + 12, orig_dst, 4) == 0);
+	assert (memcmp (tcp4 + 16, orig_src, 4) == 0);
+	assert (((uint16_t)tcp4[20] << 8 | tcp4[21]) == 54321);
+	assert (((uint16_t)tcp4[22] << 8 | tcp4[23]) == 49152);
+	assert (wg_checksum_rfc1071 (tcp4, 20) == 0);
+
+	// 2. Test IPv4 & IPv6 UDP packet builder
+	uint8_t udp_out[128];
+	size_t udp_len = 0;
+	const uint8_t payload[] = "hello-ts-udp";
+	assert (wg_build_udp_packet (udp_out, sizeof (udp_out), false, orig_dst, 53, orig_src, 55555, payload, sizeof (payload) - 1, &udp_len));
+	assert (udp_len == 20 + 8 + sizeof (payload) - 1);
+	assert (wg_checksum_rfc1071 (udp_out, 20) == 0);
+	assert (memcmp (udp_out + 28, payload, sizeof (payload) - 1) == 0);
+
+	const uint8_t v6_src[16] = {0x26, 0x06, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11};
+	const uint8_t v6_dst[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x01};
+	assert (wg_build_udp_packet (udp_out, sizeof (udp_out), true, v6_src, 443, v6_dst, 54321, payload, sizeof (payload) - 1, &udp_len));
+	assert (udp_len == 40 + 8 + sizeof (payload) - 1);
+	assert ((udp_out[0] >> 4) == 6 && udp_out[6] == 17);
+	assert (memcmp (udp_out + 48, payload, sizeof (payload) - 1) == 0);
+
+	printf ("  [PASS] Tailscale transparent TCP endpoint rewrite & IPv4/IPv6 UDP packet builder\n");
+}
+
 int main (void)
 {
 	printf ("Running WireGuard core unit tests...\n");
@@ -514,6 +558,7 @@ int main (void)
 	test_nat_checksum_dns_and_ipv6 ();
 	test_tailscale_json_parser ();
 	test_rule_ip_domain_and_dns_parser ();
+	test_relay_tcp_and_udp_packet_builders ();
 	printf ("All WireGuard core unit tests PASSED!\n");
 	return 0;
 }

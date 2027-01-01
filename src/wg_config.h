@@ -156,6 +156,30 @@ bool wg_nat_rewrite_inbound (
 	uint16_t tunnel_mtu
 );
 
+// Rewrite IPv4/IPv6 src+dst IP and TCP src+dst ports (for local transparent TCP relay redirection)
+bool wg_tcp_rewrite_endpoints (
+	uint8_t *pkt,
+	size_t pkt_len,
+	const uint8_t *new_src_ip, // 4 or 16 bytes
+	uint16_t new_src_port, // host byte order
+	const uint8_t *new_dst_ip, // 4 or 16 bytes
+	uint16_t new_dst_port // host byte order
+);
+
+// Build a complete IPv4 or IPv6 + UDP packet with valid header and UDP checksums
+bool wg_build_udp_packet (
+	uint8_t *out_buf,
+	size_t out_cap,
+	bool is_ipv6,
+	const uint8_t *src_ip,
+	uint16_t src_port,
+	const uint8_t *dst_ip,
+	uint16_t dst_port,
+	const uint8_t *payload,
+	size_t payload_len,
+	size_t *out_len
+);
+
 #ifdef __cplusplus
 }
 #endif

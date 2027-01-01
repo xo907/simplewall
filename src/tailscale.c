@@ -8,6 +8,13 @@ static TS_ADAPTER_INFO ts_adapter_cache = {0};
 static R_QUEUED_LOCK lock_ts_adapter = PR_QUEUED_LOCK_INIT;
 static volatile LONG ts_refresh_in_progress = 0;
 
+static BOOLEAN ts_saved_metric_v4 = FALSE;
+static BOOLEAN ts_orig_auto_v4 = TRUE;
+static ULONG ts_orig_metric_v4 = 0;
+static BOOLEAN ts_saved_metric_v6 = FALSE;
+static BOOLEAN ts_orig_auto_v6 = TRUE;
+static ULONG ts_orig_metric_v6 = 0;
+
 _Ret_maybenull_
 PR_STRING _app_ts_find_executable ()
 {
@@ -398,6 +405,137 @@ VOID _app_ts_createwfpfilters (
 	}
 
 	_r_obj_dereference (ts_daemon_path);
+
+	// Allow simplewall's own transparent per-app Tailscale relay (local accept + upstream connect via Tailscale Wintun)
+	if (config.my_path)
+	{
+		byte_blob = NULL;
+
+		if (NT_SUCCESS (_FwpmGetAppIdFromFileName1 ((PVOID_PTR)&byte_blob, config.my_path, DATA_APP_REGULAR)) && byte_blob)
+		{
+			fwfc[0].fieldKey = FWPM_CONDITION_ALE_APP_ID;
+			fwfc[0].matchType = FWP_MATCH_EQUAL;
+			fwfc[0].conditionValue.type = FWP_BYTE_BLOB_TYPE;
+			fwfc[0].conditionValue.byteBlob = byte_blob;
+
+			_wfp_createfilter (engine_handle, DATA_FILTER_GENERAL, L"AllowSimplewallRelayOut", fwfc, 1, &FWPM_LAYER_ALE_AUTH_CONNECT_V4, NULL, FWW_HIGHEST, FWP_ACTION_PERMIT, 0, guids);
+			_wfp_createfilter (engine_handle, DATA_FILTER_GENERAL, L"AllowSimplewallRelayOut", fwfc, 1, &FWPM_LAYER_ALE_AUTH_CONNECT_V6, NULL, FWW_HIGHEST, FWP_ACTION_PERMIT, 0, guids);
+			_wfp_createfilter (engine_handle, DATA_FILTER_GENERAL, L"AllowSimplewallRelayIn", fwfc, 1, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, NULL, FWW_HIGHEST, FWP_ACTION_PERMIT, 0, guids);
+			_wfp_createfilter (engine_handle, DATA_FILTER_GENERAL, L"AllowSimplewallRelayIn", fwfc, 1, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, NULL, FWW_HIGHEST, FWP_ACTION_PERMIT, 0, guids);
+
+			ByteBlobFree ((PVOID_PTR)&byte_blob);
+		}
+	}
+}
+
+static VOID _app_ts_deprioritize_family (
+	_In_ ADDRESS_FAMILY family,
+	_In_ ULONG ts_if_idx,
+	_In_ BOOLEAN deprioritize
+)
+{
+	MIB_IPINTERFACE_ROW if_row;
+	PMIB_IPFORWARD_TABLE2 fwd_table = NULL;
+
+	InitializeIpInterfaceEntry (&if_row);
+	if_row.Family = family;
+	if_row.InterfaceIndex = ts_if_idx;
+
+	if (GetIpInterfaceEntry (&if_row) == NO_ERROR)
+	{
+		if (deprioritize)
+		{
+			_r_queuedlock_acquireexclusive (&lock_ts_adapter);
+			if (family == AF_INET && !ts_saved_metric_v4)
+			{
+				ts_orig_auto_v4 = if_row.UseAutomaticMetric;
+				ts_orig_metric_v4 = if_row.Metric;
+				ts_saved_metric_v4 = TRUE;
+			}
+			else if (family == AF_INET6 && !ts_saved_metric_v6)
+			{
+				ts_orig_auto_v6 = if_row.UseAutomaticMetric;
+				ts_orig_metric_v6 = if_row.Metric;
+				ts_saved_metric_v6 = TRUE;
+			}
+			_r_queuedlock_releaseexclusive (&lock_ts_adapter);
+
+			if (if_row.UseAutomaticMetric || if_row.Metric < 9000u)
+			{
+				if (family == AF_INET)
+					if_row.SitePrefixLength = 0;
+
+				if_row.UseAutomaticMetric = FALSE;
+				if_row.Metric = 9000u;
+				SetIpInterfaceEntry (&if_row);
+			}
+		}
+		else
+		{
+			BOOLEAN have_saved = FALSE;
+			BOOLEAN orig_auto = TRUE;
+			ULONG orig_metric = 0;
+
+			_r_queuedlock_acquireexclusive (&lock_ts_adapter);
+			if (family == AF_INET && ts_saved_metric_v4)
+			{
+				have_saved = TRUE;
+				orig_auto = ts_orig_auto_v4;
+				orig_metric = ts_orig_metric_v4;
+				ts_saved_metric_v4 = FALSE;
+			}
+			else if (family == AF_INET6 && ts_saved_metric_v6)
+			{
+				have_saved = TRUE;
+				orig_auto = ts_orig_auto_v6;
+				orig_metric = ts_orig_metric_v6;
+				ts_saved_metric_v6 = FALSE;
+			}
+			_r_queuedlock_releaseexclusive (&lock_ts_adapter);
+
+			if (have_saved)
+			{
+				if (family == AF_INET)
+					if_row.SitePrefixLength = 0;
+
+				if_row.UseAutomaticMetric = orig_auto;
+				if_row.Metric = orig_auto ? 0u : orig_metric;
+				SetIpInterfaceEntry (&if_row);
+			}
+		}
+	}
+
+	if (deprioritize && GetIpForwardTable2 (family, &fwd_table) == NO_ERROR && fwd_table)
+	{
+		for (ULONG i = 0; i < fwd_table->NumEntries; i++)
+		{
+			MIB_IPFORWARD_ROW2 row = fwd_table->Table[i];
+
+			if (row.InterfaceIndex == ts_if_idx && row.DestinationPrefix.PrefixLength == 0 && row.Metric < 9000u)
+			{
+				row.Metric = 9000u;
+				SetIpForwardEntry2 (&row);
+			}
+		}
+
+		FreeMibTable (fwd_table);
+	}
+}
+
+VOID _app_ts_set_route_deprioritized (
+	_In_ BOOLEAN deprioritize
+)
+{
+	TS_ADAPTER_INFO ad;
+
+	if (!_app_ts_get_adapter_info (&ad) || !ad.has_ts_adapter)
+	{
+		if (!_app_ts_detect_adapters (NULL, &ad) || !ad.has_ts_adapter)
+			return;
+	}
+
+	_app_ts_deprioritize_family (AF_INET, ad.ts_if_idx, deprioritize);
+	_app_ts_deprioritize_family (AF_INET6, ad.ts_if_idx, deprioritize);
 }
 
 BOOLEAN _app_ts_refresh_sync (
