@@ -45,7 +45,6 @@ BEGIN
 		MENUITEM SEPARATOR
 		MENUITEM " ", IDM_ADD_FILE
 		MENUITEM " ", IDM_WG_IMPORT
-		MENUITEM " ", IDM_TS_LOGIN
 		MENUITEM SEPARATOR
 		MENUITEM " ", IDM_IMPORT
 		MENUITEM " ", IDM_EXPORT
@@ -927,11 +926,7 @@ BEGIN
 	IDS_WG_STATE_ERROR "Error"
 	IDS_GROUP_WG_ENABLED "Enabled tunnels"
 	IDS_GROUP_WG_DISABLED "Disabled WireGuard tunnels"
-	IDS_TS_REFRESH "Refresh Tailscale exit nodes"
 	IDS_RULE_DOMAINS "Domains / Hostnames (e.g. example.com; *.corp.local)"
-	IDS_GROUP_TS_NODES "Tailscale exit nodes"
-	IDS_TS_LOGIN "Sign in to Tailscale..."
-	IDS_TS_LOGOUT "Sign out of Tailscale"
 END
 
 //

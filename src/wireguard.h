@@ -1,6 +1,6 @@
 // simplewall
 // Copyright (c) 2016-2026 Henry++
-// Multi-tunnel WireGuard & Tailscale Exit Node manager + WinDivert per-app/per-IP/domain routing engine
+// Multi-tunnel WireGuard manager + WinDivert per-app/per-IP/domain routing engine
 
 #pragma once
 
@@ -8,26 +8,19 @@
 #include "wg_protocol.h"
 #include "wg_config.h"
 #include "wg_routing.h"
-#include "tailscale_parse.h"
 
-// Maximum number of unified tunnels (WireGuard + Tailscale exit nodes) supported simultaneously
+// Maximum number of WireGuard tunnels supported simultaneously
 #define WG_TUNNELS_MAX 64
 #define WG_NAT_SLOTS 2048
 #define WG_TX_QUEUE_MAX 32
 #define WG_MAX_PACKET_SIZE 65536u
 #define WG_UI_TIMER_ID 0x5747 // 'WG'
 
-typedef enum _ENUM_TUNNEL_KIND
-{
-	TUNNEL_KIND_WIREGUARD = 0,
-	TUNNEL_KIND_TAILSCALE = 1,
-} ENUM_TUNNEL_KIND;
-
 typedef enum _ENUM_WG_APP_MODE
 {
 	WG_APP_MODE_DEFAULT = 0, // Inherit (Rule -> App -> Global Default -> Direct)
-	WG_APP_MODE_BYPASS = 1,  // Always direct (bypass VPN/Tailscale)
-	WG_APP_MODE_TUNNEL = 2,  // Route through specific WireGuard tunnel or Tailscale exit node
+	WG_APP_MODE_BYPASS = 1,  // Always direct (bypass VPN)
+	WG_APP_MODE_TUNNEL = 2,  // Route through specific WireGuard tunnel
 } ENUM_WG_APP_MODE;
 
 typedef enum _ENUM_WG_TUNNEL_STATE
@@ -64,14 +57,12 @@ typedef struct _WG_PENDING_PKT
 typedef struct _ITEM_WG_TUNNEL
 {
 	PR_STRING name;
-	PR_STRING config_text;     // WireGuard .conf text (NULL for Tailscale exit nodes)
-	PR_STRING endpoint_str;    // WireGuard endpoint or Tailscale exit node IP
-	PR_STRING address_str;     // WireGuard tunnel IP or local Tailscale IP
+	PR_STRING config_text;     // WireGuard .conf text
+	PR_STRING endpoint_str;    // WireGuard endpoint
+	PR_STRING address_str;     // WireGuard tunnel IP
 	PR_STRING error_str;
-	PR_STRING ts_exit_node_ip; // Tailscale exit node target IP (for `tailscale set --exit-node=...`)
 
 	ULONG tunnel_hash;
-	ENUM_TUNNEL_KIND kind;
 
 	WG_PARSED_CONFIG parsed;
 	WG_SESSION session;
@@ -103,7 +94,6 @@ typedef struct _ITEM_WG_TUNNEL
 	BOOLEAN is_enabled;
 	BOOLEAN is_killswitch;
 	BOOLEAN is_running;
-	BOOLEAN ts_is_online;
 } ITEM_WG_TUNNEL, *PITEM_WG_TUNNEL;
 
 // Lifecycle (preload MUST be called in wWinMain before _r_app_initialize enables MicrosoftSignedOnly)
@@ -138,12 +128,6 @@ BOOLEAN _app_wg_updatetunnel (
 BOOLEAN _app_wg_removetunnel (
 	_In_opt_ HWND hwnd,
 	_In_ ULONG tunnel_hash
-);
-
-// Merge discovered Tailscale exit nodes into the unified tunnel list
-VOID _app_wg_sync_tailscale_nodes (
-	_In_opt_ HWND hwnd,
-	_In_ const TS_STATUS *ts_status
 );
 
 _Ret_maybenull_
@@ -221,7 +205,7 @@ LPCWSTR _app_wg_getstatestring (
 	_In_ ENUM_WG_TUNNEL_STATE state
 );
 
-// WFP integration: allow simplewall's WireGuard endpoints & tailscaled.exe
+// WFP integration: allow simplewall's WireGuard endpoints
 VOID _app_wg_createwfpfilters (
 	_In_ HANDLE engine_handle,
 	_Inout_ PR_ARRAY guids

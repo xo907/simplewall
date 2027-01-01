@@ -396,8 +396,6 @@
     <ClCompile Include="src\udpstats.c" />
     <ClCompile Include="src\uwp.cpp" />
     <ClCompile Include="src\wfp.c" />
-    <ClCompile Include="src\tailscale.c" />
-    <ClCompile Include="src\tailscale_parse.c" />
     <ClCompile Include="src\wg_config.c" />
     <ClCompile Include="src\wg_crypto.c" />
     <ClCompile Include="src\wg_protocol.c" />
@@ -435,8 +433,6 @@
     <ClInclude Include="src\udpstats.h" />
     <ClInclude Include="src\uwp.h" />
     <ClInclude Include="src\wfp.h" />
-    <ClInclude Include="src\tailscale.h" />
-    <ClInclude Include="src\tailscale_parse.h" />
     <ClInclude Include="src\wg_config.h" />
     <ClInclude Include="src\wg_crypto.h" />
     <ClInclude Include="src\wg_protocol.h" />

@@ -637,7 +637,6 @@ VOID _app_listview_refreshgroups (
 	{
 		group1_title = IDS_GROUP_WG_ENABLED;
 		group2_title = IDS_GROUP_WG_DISABLED;
-		group3_title = IDS_GROUP_TS_NODES;
 	}
 	else
 	{

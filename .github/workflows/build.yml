@@ -18,7 +18,7 @@ jobs:
       - name: Compile and run WireGuard core unit tests
         run: |
           gcc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
-            tests/test_wireguard.c src/wg_crypto.c src/wg_protocol.c src/wg_config.c src/tailscale_parse.c src/wg_routing.c \
+            tests/test_wireguard.c src/wg_crypto.c src/wg_protocol.c src/wg_config.c src/wg_routing.c \
             -o test_wireguard
           ./test_wireguard
 
@@ -47,11 +47,6 @@ jobs:
       - name: Setup NuGet
         uses: nuget/setup-nuget@v2
 
-      - name: Setup Go for embedded tsnet_bridge.exe
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-
       - name: Restore NuGet packages
         working-directory: simplewall
         run: nuget restore simplewall.sln
@@ -72,20 +67,8 @@ jobs:
         run: |
           $vsInstall = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\vcvars64.bat"
-          cmd /c "`"$vcvars`" && cl /nologo /W3 /WX /std:clatest /O2 tests\test_wireguard.c src\wg_crypto.c src\wg_protocol.c src\wg_config.c src\tailscale_parse.c src\wg_routing.c bcrypt.lib /Fe:test_wireguard.exe && test_wireguard.exe"
+          cmd /c "`"$vcvars`" && cl /nologo /W3 /WX /std:clatest /O2 tests\test_wireguard.c src\wg_crypto.c src\wg_protocol.c src\wg_config.c src\wg_routing.c bcrypt.lib /Fe:test_wireguard.exe && test_wireguard.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Build embedded Tailscale tsnet_bridge.exe (x64, pure Go)
-        shell: pwsh
-        working-directory: simplewall/tsnet_bridge
-        run: |
-          $env:CGO_ENABLED = "0"
-          $env:GOOS = "windows"
-          $env:GOARCH = "amd64"
-          go mod tidy
-          go build -ldflags="-s -w -H=windowsgui" -o ..\bin\64\tsnet_bridge.exe .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item ..\bin\64\tsnet_bridge.exe
 
       - name: Download official WHQL-signed WinDivert 2.2.2 runtime
         shell: pwsh
@@ -105,7 +88,6 @@ jobs:
           name: simplewall-${{ matrix.platform }}-wireguard
           path: |
             simplewall/bin/64/simplewall.exe
-            simplewall/bin/64/tsnet_bridge.exe
             simplewall/bin/64/WinDivert.dll
             simplewall/bin/64/WinDivert64.sys
             simplewall/bin/profile_internal.bin

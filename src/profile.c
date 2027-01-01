@@ -2462,6 +2462,49 @@ BOOLEAN _app_autorules_applytoapp (
 	ptr_app->is_silent = !is_allow;
 	ptr_app->last_notify = _r_unixtime_now ();
 
+	// Carry over WireGuard tunnel assignment from an older versioned executable (e.g. Discord app-1.0.x -> app-1.0.y)
+	if (is_allow && ptr_app->wg_mode == WG_APP_MODE_DEFAULT && !_r_obj_isstringempty (ptr_app->real_path))
+	{
+		PR_STRING my_pat = _app_autorules_updatepattern (ptr_app->real_path);
+
+		if (my_pat)
+		{
+			PITEM_APP prev_app = NULL;
+			ULONG_PTR enum_key = 0;
+
+			_r_queuedlock_acquireshared (&lock_apps);
+
+			while (_r_obj_enumhashtablepointer (apps_table, (PVOID_PTR)&prev_app, NULL, &enum_key))
+			{
+				if (!prev_app || prev_app == ptr_app || prev_app->type != DATA_APP_REGULAR || prev_app->wg_mode == WG_APP_MODE_DEFAULT)
+					continue;
+
+				if (_r_obj_isstringempty (prev_app->real_path))
+					continue;
+
+				PR_STRING other_pat = _app_autorules_updatepattern (prev_app->real_path);
+
+				if (other_pat)
+				{
+					BOOLEAN same = _r_str_isequal (&my_pat->sr, &other_pat->sr, TRUE);
+					_r_obj_dereference (other_pat);
+
+					if (same)
+					{
+						ptr_app->wg_mode = prev_app->wg_mode;
+						ptr_app->wg_tunnel_hash = prev_app->wg_tunnel_hash;
+						if (prev_app->wg_tunnel_name)
+							_r_obj_movereference ((PVOID_PTR)&ptr_app->wg_tunnel_name, _r_obj_reference (prev_app->wg_tunnel_name));
+						break;
+					}
+				}
+			}
+
+			_r_queuedlock_releaseshared (&lock_apps);
+			_r_obj_dereference (my_pat);
+		}
+	}
+
 	if (_wfp_isfiltersinstalled ())
 	{
 		rules = _r_obj_createlist (0x02, NULL);
@@ -2761,6 +2804,125 @@ BOOLEAN _app_autorules_createfromnotify (
 	_app_profile_save (NULL);
 
 	return is_changed;
+}
+
+// Create an auto-rule directly from the selected app in the main Apps listview
+BOOLEAN _app_autorules_createfromapp (
+	_In_ HWND hwnd,
+	_In_ INT ctrl_id
+)
+{
+	PITEM_TAB_CONTEXT tab_context;
+	PITEM_AUTORULE ptr_rule = NULL;
+	PITEM_APP ptr_app, ptr_item = NULL;
+	PR_STRING pattern, signature, unexpanded;
+	PR_LIST apps;
+	ULONG_PTR enum_key = 0;
+	ULONG app_hash;
+	INT item_id;
+	BOOLEAN is_allow, is_publisher;
+
+	tab_context = _app_listview_getcontext (hwnd, INT_ERROR);
+
+	if (!tab_context || tab_context->listview_id != IDC_APPS_PROFILE)
+		return FALSE;
+
+	item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, INT_ERROR);
+
+	if (item_id == INT_ERROR)
+		return FALSE;
+
+	app_hash = _app_listview_getappcontext (hwnd, tab_context->listview_id, item_id);
+	ptr_app = _app_getappitem (app_hash);
+
+	if (!ptr_app)
+		return FALSE;
+
+	is_allow = (ctrl_id == IDM_AUTORULE_ALLOW_PUBLISHER || ctrl_id == IDM_AUTORULE_ALLOW_PATH || ctrl_id == IDM_AUTORULE_ALLOW_UPDATES);
+	is_publisher = (ctrl_id == IDM_AUTORULE_ALLOW_PUBLISHER || ctrl_id == IDM_AUTORULE_BLOCK_PUBLISHER);
+
+	if (ctrl_id == IDM_AUTORULE_ALLOW_UPDATES || ctrl_id == IDM_AUTORULE_BLOCK_UPDATES)
+	{
+		signature = _app_autorules_getappsignature (ptr_app, TRUE);
+		pattern = _app_autorules_updatepattern (ptr_app->real_path);
+
+		if (signature && pattern)
+			ptr_rule = _app_autorules_add (signature, pattern, is_allow);
+
+		if (signature)
+			_r_obj_dereference (signature);
+
+		if (pattern)
+			_r_obj_dereference (pattern);
+	}
+	else if (is_publisher)
+	{
+		signature = _app_autorules_getappsignature (ptr_app, TRUE);
+
+		if (signature)
+		{
+			ptr_rule = _app_autorules_add (signature, NULL, is_allow);
+			_r_obj_dereference (signature);
+		}
+	}
+	else
+	{
+		pattern = _app_autorules_makepathpattern (ptr_app->real_path);
+
+		if (pattern)
+		{
+			unexpanded = _r_str_environmentunexpandstring (&pattern->sr);
+			ptr_rule = _app_autorules_add (NULL, unexpanded ? unexpanded : pattern, is_allow);
+
+			if (unexpanded)
+				_r_obj_dereference (unexpanded);
+
+			_r_obj_dereference (pattern);
+		}
+	}
+
+	_r_obj_dereference (ptr_app);
+
+	if (!ptr_rule)
+		return FALSE;
+
+	// Apply immediately to any undecided apps or waiting notifications covered by this rule
+	apps = _r_obj_createlist (0x10, &_r_obj_dereference);
+
+	_r_queuedlock_acquireshared (&lock_apps);
+
+	while (_r_obj_enumhashtablepointer (apps_table, (PVOID_PTR)&ptr_item, NULL, &enum_key))
+	{
+		if (ptr_item->type != DATA_APP_REGULAR)
+			continue;
+
+		if (ptr_item->is_enabled || ptr_item->is_silent || ptr_item->is_undeletable)
+			continue;
+
+		_r_obj_addlistitem (apps, _r_obj_reference (ptr_item), NULL);
+	}
+
+	_r_queuedlock_releaseshared (&lock_apps);
+
+	for (ULONG_PTR i = 0; i < _r_obj_getlistsize (apps); i++)
+	{
+		ptr_item = (PITEM_APP)_r_obj_getlistitem (apps, i);
+
+		if (!ptr_item)
+			continue;
+
+		if (_app_autorules_applytoapp (hwnd, ptr_item, (ptr_item->notification != NULL) || (ptr_item->app_hash == app_hash)))
+		{
+			if (ptr_item->notification)
+				_r_obj_clearreference ((PVOID_PTR)&ptr_item->notification);
+		}
+	}
+
+	_r_obj_dereference (apps);
+
+	_app_profile_save (hwnd);
+
+	return TRUE;
 }
 
 // "Edit > Auto rules": a popup with every rule, clicking one deletes it.

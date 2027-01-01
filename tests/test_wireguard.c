@@ -8,7 +8,6 @@
 #include "../src/wg_crypto.h"
 #include "../src/wg_protocol.h"
 #include "../src/wg_config.h"
-#include "../src/tailscale_parse.h"
 #include "../src/wg_routing.h"
 
 static void hex_to_bytes (const char *hex, uint8_t *out, size_t len)
@@ -369,78 +368,6 @@ static void test_nat_checksum_dns_and_ipv6 (void)
 	printf ("  [PASS] IPv4/IPv6 NAT, DNS override/restore, full checksums & TCP MSS clamping\n");
 }
 
-static void test_tailscale_json_parser (void)
-{
-	const char *sample_json =
-		"{"
-		"  \"Version\": \"1.76.1\","
-		"  \"BackendState\": \"Running\","
-		"  \"Self\": {"
-		"    \"HostName\": \"my-win-pc\","
-		"    \"DNSName\": \"my-win-pc.tail1234.ts.net.\","
-		"    \"TailscaleIPs\": [\"100.64.0.10\", \"fd7a:115c:a1e0::10\"]"
-		"  },"
-		"  \"Peer\": {"
-		"    \"nodekey:aaaa\": {"
-		"      \"ID\": \"11111\","
-		"      \"HostName\": \"phone\","
-		"      \"DNSName\": \"phone.tail1234.ts.net.\","
-		"      \"TailscaleIPs\": [\"100.64.0.11\"],"
-		"      \"Online\": true,"
-		"      \"ExitNodeOption\": false,"
-		"      \"ExitNode\": false"
-		"    },"
-		"    \"nodekey:bbbb\": {"
-		"      \"ID\": \"22222\","
-		"      \"HostName\": \"us-nyc-wg-001\","
-		"      \"DNSName\": \"us-nyc-wg-001.mullvad.ts.net.\","
-		"      \"TailscaleIPs\": [\"100.88.1.2\", \"fd7a:115c:a1e0::8801\"],"
-		"      \"Online\": true,"
-		"      \"ExitNodeOption\": true,"
-		"      \"ExitNode\": true,"
-		"      \"RxBytes\": 1048576,"
-		"      \"TxBytes\": 524288,"
-		"      \"Location\": {\"Country\": \"United States\", \"CountryCode\": \"US\", \"City\": \"New York\"}"
-		"    },"
-		"    \"nodekey:cccc\": {"
-		"      \"ID\": \"33333\","
-		"      \"HostName\": \"home-router\","
-		"      \"DNSName\": \"home-router.tail1234.ts.net.\","
-		"      \"TailscaleIPs\": [\"100.64.0.1\"],"
-		"      \"Online\": false,"
-		"      \"ExitNodeOption\": true,"
-		"      \"ExitNode\": false,"
-		"      \"Location\": null"
-		"    }"
-		"  }"
-		"}";
-
-	TS_STATUS st;
-	assert (ts_parse_status_json (sample_json, strlen (sample_json), &st));
-	assert (st.is_running);
-	assert (strcmp (st.self_hostname, "my-win-pc") == 0);
-	assert (st.has_self_ipv4 && st.self_ipv4[0] == 100 && st.self_ipv4[3] == 10);
-	assert (st.has_self_ipv6 && st.self_ipv6[0] == 0xFD && st.self_ipv6[15] == 0x10);
-	assert (st.exit_node_count == 2);
-
-	assert (strcmp (st.exit_nodes[0].hostname, "us-nyc-wg-001") == 0);
-	assert (st.exit_nodes[0].is_online && st.exit_nodes[0].is_active);
-	assert (st.exit_nodes[0].rx_bytes == 1048576 && st.exit_nodes[0].tx_bytes == 524288);
-	assert (strcmp (st.exit_nodes[0].country_code, "US") == 0);
-	assert (strcmp (st.exit_nodes[0].city, "New York") == 0);
-
-	char display[128];
-	ts_format_exit_node_name (&st.exit_nodes[0], display, sizeof (display));
-	assert (strcmp (display, "us-nyc-wg-001 (US, New York)") == 0);
-
-	assert (strcmp (st.exit_nodes[1].hostname, "home-router") == 0);
-	assert (!st.exit_nodes[1].is_online && !st.exit_nodes[1].is_active);
-	ts_format_exit_node_name (&st.exit_nodes[1], display, sizeof (display));
-	assert (strcmp (display, "home-router") == 0);
-
-	printf ("  [PASS] Tailscale `status --json` parser & exit node discovery\n");
-}
-
 static void test_rule_ip_domain_and_dns_parser (void)
 {
 	const char *spec = "1.1.1.1:443; 10.50.0.0/16; 192.168.10.10-192.168.10.20:8080; [2001:db8::]/32; 8443; 9000-9010";
@@ -666,7 +593,6 @@ int main (void)
 	test_multi_tunnel_sessions ();
 	test_config_parser_and_routing ();
 	test_nat_checksum_dns_and_ipv6 ();
-	test_tailscale_json_parser ();
 	test_rule_ip_domain_and_dns_parser ();
 	test_relay_tcp_and_udp_packet_builders ();
 	test_lso_tcp_segmentation ();

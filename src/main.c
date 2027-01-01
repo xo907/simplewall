@@ -1801,7 +1801,6 @@ VOID _app_tabs_init (
 
 			_r_listview_addgroup (hwnd, tab_context->listview_id, 0, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
 			_r_listview_addgroup (hwnd, tab_context->listview_id, 1, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
-			_r_listview_addgroup (hwnd, tab_context->listview_id, 2, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
 		}
 		else if (tab_context->listview_id == IDC_LOG)
 		{
@@ -1837,7 +1836,6 @@ VOID _app_tabs_init (
 
 			_r_listview_addgroup (hwnd, tab_context->listview_id, 0, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
 			_r_listview_addgroup (hwnd, tab_context->listview_id, 1, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
-			_r_listview_addgroup (hwnd, tab_context->listview_id, 2, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
 		}
 
 		// add filter group
@@ -2927,31 +2925,14 @@ INT_PTR CALLBACK DlgProc (
 					break;
 				}
 
-				case IDM_TS_REFRESH:
+				case IDM_AUTORULE_ALLOW_PUBLISHER:
+				case IDM_AUTORULE_ALLOW_UPDATES:
+				case IDM_AUTORULE_BLOCK_UPDATES:
+				case IDM_AUTORULE_ALLOW_PATH:
+				case IDM_AUTORULE_BLOCK_PUBLISHER:
+				case IDM_AUTORULE_BLOCK_PATH:
 				{
-					_app_ts_refresh_async (hwnd);
-					break;
-				}
-
-				case IDM_TS_LOGIN:
-				{
-					_app_ts_login_async (hwnd);
-					break;
-				}
-
-				case IDM_TS_LOGOUT:
-				{
-					_app_ts_logout_async (hwnd);
-					break;
-				}
-
-				case IDM_TS_SYNCED:
-				{
-					_app_wg_listview_populate (hwnd);
-					_app_listview_updateby_id (hwnd, IDC_APPS_PROFILE, PR_UPDATE_FORCE);
-					_app_listview_updateby_id (hwnd, IDC_APPS_SERVICE, PR_UPDATE_FORCE);
-					_app_listview_updateby_id (hwnd, IDC_APPS_UWP, PR_UPDATE_FORCE);
-					_app_listview_updateby_id (hwnd, IDC_RULES_CUSTOM, PR_UPDATE_FORCE);
+					_app_autorules_createfromapp (hwnd, ctrl_id);
 					break;
 				}
 

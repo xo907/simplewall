@@ -214,14 +214,6 @@ VOID _app_wg_displayinfo_callback (
 						_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, _app_wg_getstatestring (state));
 					}
 				}
-				else if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE && !ptr_tunnel->is_enabled)
-				{
-					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, ptr_tunnel->ts_is_online ? L"Ready (Online)" : L"Offline");
-				}
-				else if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE && ptr_tunnel->is_enabled && state == WG_STATE_CONNECTED)
-				{
-					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, L"Active");
-				}
 				else
 				{
 					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, _app_wg_getstatestring (state));
@@ -316,8 +308,6 @@ VOID _app_wg_displayinfo_callback (
 			lpnmlv->item.iGroupId = LV_HIDDEN_GROUP_ID;
 		else if (ptr_tunnel->is_enabled)
 			lpnmlv->item.iGroupId = 0;
-		else if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE)
-			lpnmlv->item.iGroupId = 2;
 		else
 			lpnmlv->item.iGroupId = 1;
 	}
@@ -348,9 +338,8 @@ PR_STRING _app_wg_gettooltip (
 
 	_r_obj_appendstringbuilderformat (
 		&sb,
-		L"%s (%s)\r\n%s: %s\r\n%s: %s\r\n%s: %s\r\nKill-switch: %s | RX: %s | TX: %s",
+		L"%s (WireGuard)\r\n%s: %s\r\n%s: %s\r\n%s: %s\r\nKill-switch: %s | RX: %s | TX: %s",
 		ptr_tunnel->name->buffer,
-		(ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE) ? L"Tailscale Exit Node" : L"WireGuard",
 		_r_locale_getstring (IDS_STATE),
 		_app_wg_getstatestring (state),
 		_r_locale_getstring (IDS_WG_ENDPOINT),
@@ -440,22 +429,10 @@ VOID _app_wg_generatemenu (
 			if (!ptr_tunnel)
 				continue;
 
-			if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE)
-			{
-				if (ptr_tunnel->is_enabled)
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Active]", ptr_tunnel->name->buffer);
-				else if (ptr_tunnel->ts_is_online)
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Online]", ptr_tunnel->name->buffer);
-				else
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Offline]", ptr_tunnel->name->buffer);
-			}
+			if (ptr_tunnel->is_enabled)
+				_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Connected]", ptr_tunnel->name->buffer);
 			else
-			{
-				if (ptr_tunnel->is_enabled)
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Connected]", ptr_tunnel->name->buffer);
-				else
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Off]", ptr_tunnel->name->buffer);
-			}
+				_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Off]", ptr_tunnel->name->buffer);
 
 			_r_menu_additem_ex (
 				hsubmenu,
@@ -471,11 +448,6 @@ VOID _app_wg_generatemenu (
 	_r_menu_addseparator (hsubmenu);
 	_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s...", _r_locale_getstring (IDS_WG_IMPORT));
 	_r_menu_additem (hsubmenu, IDM_WG_IMPORT, buf);
-
-	if (_app_ts_is_logged_in ())
-		_r_menu_additem (hsubmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
-	else
-		_r_menu_additem (hsubmenu, IDM_TS_LOGIN, _r_locale_getstring (IDS_TS_LOGIN));
 }
 
 VOID _app_wg_generaterulemenu (
@@ -515,22 +487,10 @@ VOID _app_wg_generaterulemenu (
 			if (!ptr_tunnel)
 				continue;
 
-			if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE)
-			{
-				if (ptr_tunnel->is_enabled)
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Active]", ptr_tunnel->name->buffer);
-				else if (ptr_tunnel->ts_is_online)
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Online]", ptr_tunnel->name->buffer);
-				else
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Offline]", ptr_tunnel->name->buffer);
-			}
+			if (ptr_tunnel->is_enabled)
+				_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Connected]", ptr_tunnel->name->buffer);
 			else
-			{
-				if (ptr_tunnel->is_enabled)
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Connected]", ptr_tunnel->name->buffer);
-				else
-					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Off]", ptr_tunnel->name->buffer);
-			}
+				_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Off]", ptr_tunnel->name->buffer);
 
 			_r_menu_additem_ex (
 				hsubmenu,
@@ -542,13 +502,6 @@ VOID _app_wg_generaterulemenu (
 			_r_obj_dereference (ptr_tunnel);
 		}
 	}
-
-	_r_menu_addseparator (hsubmenu);
-
-	if (_app_ts_is_logged_in ())
-		_r_menu_additem (hsubmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
-	else
-		_r_menu_additem (hsubmenu, IDM_TS_LOGIN, _r_locale_getstring (IDS_TS_LOGIN));
 }
 
 VOID _app_wg_command_ruletunnel (
@@ -1061,15 +1014,6 @@ VOID _app_wg_showeditor (
 )
 {
 	WG_EDITOR_CONTEXT ctx = {0};
-
-	if (ptr_tunnel && ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE)
-	{
-		PR_STRING tip = _app_wg_gettooltip (ptr_tunnel->tunnel_hash);
-		_r_show_message (hwnd, MB_OK | MB_ICONINFORMATION, _r_locale_getstring (IDS_TAB_WIREGUARD), tip ? tip->buffer : ptr_tunnel->name->buffer);
-		if (tip)
-			_r_obj_dereference (tip);
-		return;
-	}
 
 	ctx.ptr_tunnel = ptr_tunnel;
 

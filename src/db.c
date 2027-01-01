@@ -1380,13 +1380,6 @@ VOID _app_db_save_wireguard (
 		if (!ptr_tunnel)
 			continue;
 
-		// Tailscale exit nodes are discovered live from tailscaled; only persist WireGuard .conf tunnels
-		if (ptr_tunnel->kind != TUNNEL_KIND_WIREGUARD)
-		{
-			_r_obj_dereference (ptr_tunnel);
-			continue;
-		}
-
 		config_b64 = _app_wg_b64encode_string (ptr_tunnel->config_text);
 
 		if (config_b64)

@@ -96,12 +96,6 @@
     <ClCompile Include="src\wg_routing.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\tailscale_parse.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="src\tailscale.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\main.h">
@@ -207,12 +201,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\wg_routing.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="src\tailscale_parse.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="src\tailscale.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

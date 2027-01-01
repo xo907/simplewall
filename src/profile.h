@@ -344,6 +344,11 @@ BOOLEAN _app_autorules_createfromnotify (
 	_In_ INT ctrl_id
 );
 
+BOOLEAN _app_autorules_createfromapp (
+	_In_ HWND hwnd,
+	_In_ INT ctrl_id
+);
+
 VOID _app_autorules_showmanager (
 	_In_ HWND hwnd
 );
