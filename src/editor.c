@@ -498,6 +498,16 @@ INT_PTR CALLBACK EditorPagesProc (
 				_r_ctrl_enable (hwnd, IDC_RULE_ACTION_ID, !context->ptr_rule->is_readonly);
 			}
 
+			// tunnel (WireGuard / Tailscale Exit Node)
+			if (GetDlgItem (hwnd, IDC_RULE_TUNNEL))
+				_r_ctrl_setstringformat (hwnd, IDC_RULE_TUNNEL, L"%s:", _r_locale_getstring (IDS_WG_TUNNEL));
+
+			if (GetDlgItem (hwnd, IDC_RULE_TUNNEL_ID))
+			{
+				_app_wg_populate_rule_combobox (hwnd, IDC_RULE_TUNNEL_ID, context->ptr_rule);
+				_r_ctrl_enable (hwnd, IDC_RULE_TUNNEL_ID, !context->ptr_rule->is_readonly);
+			}
+
 			// protocols
 			if (GetDlgItem (hwnd, IDC_RULE_PROTOCOL_ID))
 			{
@@ -618,6 +628,20 @@ INT_PTR CALLBACK EditorPagesProc (
 				_r_ctrl_enable (hwnd, IDC_RULE_LOCAL_DELETE, FALSE);
 			}
 
+			// rule domains / hostnames
+			if (GetDlgItem (hwnd, IDC_RULE_DOMAINS))
+				_r_ctrl_setstringformat (hwnd, IDC_RULE_DOMAINS, L"%s:", _r_locale_getstring (IDS_RULE_DOMAINS));
+
+			if (GetDlgItem (hwnd, IDC_RULE_DOMAINS_ID))
+			{
+				if (!_r_obj_isstringempty (context->ptr_rule->rule_domains))
+					_r_ctrl_setstringlength (hwnd, IDC_RULE_DOMAINS_ID, &context->ptr_rule->rule_domains->sr);
+
+				_r_edit_setcuebanner (hwnd, IDC_RULE_DOMAINS_ID, L"example.com; *.internal.corp");
+				_r_edit_settextlimit (hwnd, IDC_RULE_DOMAINS_ID, RULE_RULE_CCH_MAX - 1);
+				_r_ctrl_enable (hwnd, IDC_RULE_DOMAINS_ID, !context->ptr_rule->is_readonly);
+			}
+
 			// search
 			hctrl = GetDlgItem (hwnd, IDC_SEARCH);
 
@@ -714,6 +738,13 @@ INT_PTR CALLBACK EditorPagesProc (
 
 				_r_edit_setmargin (hwnd, IDC_APP_COMMENT_ID, 0, 0);
 			}
+
+			// app wireguard tunnel
+			if (GetDlgItem (hwnd, IDC_APP_WG_TUNNEL))
+				_r_ctrl_setstringformat (hwnd, IDC_APP_WG_TUNNEL, L"%s:", _r_locale_getstring (IDS_TAB_WIREGUARD));
+
+			if (GetDlgItem (hwnd, IDC_APP_WG_TUNNEL_ID))
+				_app_wg_populatecombobox (hwnd, IDC_APP_WG_TUNNEL_ID, context->ptr_app);
 
 			// app signature
 			if (GetDlgItem (hwnd, IDC_APP_SIGNATURE_ID))
@@ -1724,7 +1755,18 @@ INT_PTR CALLBACK EditorProc (
 
 								// rule (local)
 								_r_obj_movereference ((PVOID_PTR)&context->ptr_rule->rule_local, _app_editor_getrulesfromlistview (hpage_rule, IDC_RULE_LOCAL_ID, INT_ERROR));
+
+								// rule domains
+								string = _r_ctrl_getstring (hpage_rule, IDC_RULE_DOMAINS_ID);
+
+								if (string)
+									_r_str_trimstring2 (&string->sr, DIVIDER_TRIM DIVIDER_RULE, 0);
+
+								_r_obj_movereference ((PVOID_PTR)&context->ptr_rule->rule_domains, string);
 							}
+
+							// rule tunnel
+							_app_wg_apply_rule_combobox (hpage_general, IDC_RULE_TUNNEL_ID, context->ptr_rule);
 
 							item_id = _r_combobox_getcurrentitem (hpage_general, IDC_RULE_PROTOCOL_ID);
 
@@ -1773,6 +1815,8 @@ INT_PTR CALLBACK EditorProc (
 						// enable rule
 						_app_ruleenable (context->ptr_rule, _r_button_ischecked (hwnd, IDC_ENABLE_CHK), TRUE);
 
+						_app_wg_rebuild_rules ();
+
 						rules = _r_obj_createlist (1, NULL);
 
 						_r_obj_addlistitem (rules, context->ptr_rule, NULL);
@@ -1793,6 +1837,9 @@ INT_PTR CALLBACK EditorProc (
 							_r_str_trimstring2 (&string->sr, DIVIDER_TRIM DIVIDER_RULE, 0);
 
 						_r_obj_movereference ((PVOID_PTR)&context->ptr_app->comment, string);
+
+						// wireguard tunnel
+						_app_wg_applycombobox (hpage_general, IDC_APP_WG_TUNNEL_ID, context->ptr_app);
 
 						if (hpage_rule)
 						{

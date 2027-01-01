@@ -250,6 +250,15 @@ VOID _app_getapptooltipstring (
 			_r_obj_appendstringbuilder (&sb, SZ_CRLF);
 		}
 
+		// wireguard tunnel assignment
+		value = _app_wg_getappdisplayname (ptr_app);
+
+		if (value)
+		{
+			_r_obj_appendstringbuilderformat (&sb, SZ_TAB L"%s: %s" SZ_CRLF, _r_locale_getstring (IDS_TAB_WIREGUARD), value->buffer);
+			_r_obj_dereference (value);
+		}
+
 		string = _r_obj_finalstringbuilder (&sb);
 
 		if (!_r_obj_isstringempty2 (string))
@@ -404,6 +413,22 @@ PR_STRING _app_gettooltipbylparam (
 				_r_obj_dereference (string1);
 			}
 
+			// domains
+			if (!_r_obj_isstringempty (ptr_rule->rule_domains))
+				_r_obj_appendstringbuilderformat (&sb, SZ_CRLF L"Domains:\r\n" SZ_TAB L"%s", ptr_rule->rule_domains->buffer);
+
+			// tunnel
+			if (ptr_rule->wg_mode != WG_APP_MODE_DEFAULT)
+			{
+				string1 = _app_wg_getruledisplayname (ptr_rule);
+
+				if (string1)
+				{
+					_r_obj_appendstringbuilderformat (&sb, SZ_CRLF L"%s:\r\n" SZ_TAB L"%s", _r_locale_getstring (IDS_WG_TUNNEL), string1->buffer);
+					_r_obj_dereference (string1);
+				}
+			}
+
 			// rule notes
 			if (ptr_rule->is_readonly && ptr_rule->type == DATA_RULE_USER)
 			{
@@ -449,6 +474,19 @@ PR_STRING _app_gettooltipbylparam (
 			_app_getapptooltipstring (&sb, ptr_log->app_hash, NULL, ptr_log);
 
 			_r_obj_dereference (ptr_log);
+
+			break;
+		}
+
+		case IDC_WIREGUARD:
+		{
+			string1 = _app_wg_gettooltip ((ULONG)lparam);
+
+			if (string1)
+			{
+				_r_obj_appendstringbuilder2 (&sb, &string1->sr);
+				_r_obj_dereference (string1);
+			}
 
 			break;
 		}

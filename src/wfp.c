@@ -1463,7 +1463,7 @@ BOOLEAN _wfp_createappfilters (
 	{
 		ptr_app = (PITEM_APP)_r_obj_getlistitem (rules, i);
 
-		if (ptr_app && !!ptr_app->is_enabled)
+		if (ptr_app && !!ptr_app->is_enabled && !_app_wg_isappkillswitched (ptr_app))
 		{
 			string = _app_getappdisplayname (ptr_app, TRUE);
 
@@ -1824,6 +1824,9 @@ BOOLEAN _wfp_createglobalfilters (
 			);
 		}
 	}
+
+	// allow simplewall's own WireGuard UDP traffic to active peer endpoints
+	_app_wg_createwfpfilters (engine_handle, filter_ids);
 
 	// fallback
 	_wfp_createfilter (engine_handle, DATA_FILTER_GENERAL, FWN_BLOCK_CONNECTION, NULL, 0, &FWPM_LAYER_ALE_AUTH_CONNECT_V4, NULL, FWW_LOWEST, action, 0, filter_ids);

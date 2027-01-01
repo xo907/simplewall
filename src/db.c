@@ -277,6 +277,33 @@ VOID _app_db_parse_app (
 					}
 				}
 
+				string = _r_xml_getattribute_string (&db_info->xml_library, L"wg_mode");
+
+				if (string)
+				{
+					if (_r_str_isequal2 (&string->sr, L"bypass", TRUE))
+					{
+						ptr_app->wg_mode = WG_APP_MODE_BYPASS;
+					}
+					else if (_r_str_isequal2 (&string->sr, L"tunnel", TRUE))
+					{
+						PR_STRING wg_name = _r_xml_getattribute_string (&db_info->xml_library, L"wg_tunnel");
+
+						if (!_r_obj_isstringempty (wg_name))
+						{
+							ptr_app->wg_mode = WG_APP_MODE_TUNNEL;
+							ptr_app->wg_tunnel_hash = _r_str_gethash (&wg_name->sr, TRUE);
+							_r_obj_movereference ((PVOID_PTR)&ptr_app->wg_tunnel_name, wg_name);
+						}
+						else if (wg_name)
+						{
+							_r_obj_dereference (wg_name);
+						}
+					}
+
+					_r_obj_dereference (string);
+				}
+
 				_r_obj_dereference (ptr_app);
 			}
 		}
@@ -334,6 +361,43 @@ VOID _app_db_parse_rule (
 	{
 		if (comment)
 			_r_obj_dereference (comment);
+	}
+
+	if (type == DATA_RULE_USER)
+	{
+		PR_STRING domains = _r_xml_getattribute_string (&db_info->xml_library, L"domains");
+
+		if (!_r_obj_isstringempty (domains))
+			_r_obj_movereference ((PVOID_PTR)&ptr_rule->rule_domains, domains);
+		else if (domains)
+			_r_obj_dereference (domains);
+
+		PR_STRING wg_mode_str = _r_xml_getattribute_string (&db_info->xml_library, L"wg_mode");
+
+		if (wg_mode_str)
+		{
+			if (_r_str_isequal2 (&wg_mode_str->sr, L"bypass", TRUE))
+			{
+				ptr_rule->wg_mode = WG_APP_MODE_BYPASS;
+			}
+			else if (_r_str_isequal2 (&wg_mode_str->sr, L"tunnel", TRUE))
+			{
+				PR_STRING wg_tname = _r_xml_getattribute_string (&db_info->xml_library, L"wg_tunnel");
+
+				if (!_r_obj_isstringempty (wg_tname))
+				{
+					ptr_rule->wg_mode = WG_APP_MODE_TUNNEL;
+					ptr_rule->wg_tunnel_hash = _r_str_gethash (&wg_tname->sr, TRUE);
+					_r_obj_movereference ((PVOID_PTR)&ptr_rule->wg_tunnel_name, wg_tname);
+				}
+				else if (wg_tname)
+				{
+					_r_obj_dereference (wg_tname);
+				}
+			}
+
+			_r_obj_dereference (wg_mode_str);
+		}
 	}
 
 	ptr_rule->is_forservice = _r_xml_getattribute_boolean (&db_info->xml_library, L"is_services");
@@ -559,6 +623,42 @@ VOID _app_db_parse_autorule (
 
 	if (action)
 		_r_obj_dereference (action);
+}
+
+VOID _app_db_parse_wireguard (
+	_Inout_ PDB_INFORMATION db_info
+)
+{
+	PR_STRING name, config_b64, config_text;
+	PITEM_WG_TUNNEL ptr_tunnel;
+	BOOLEAN is_enabled, is_killswitch;
+
+	name = _r_xml_getattribute_string (&db_info->xml_library, L"name");
+	config_b64 = _r_xml_getattribute_string (&db_info->xml_library, L"config_b64");
+
+	if (!_r_obj_isstringempty (name) && !_r_obj_isstringempty (config_b64))
+	{
+		config_text = _app_wg_b64decode_string (config_b64);
+
+		if (config_text)
+		{
+			is_enabled = _r_xml_getattribute_boolean (&db_info->xml_library, L"is_enabled");
+			is_killswitch = _r_xml_getattribute_boolean (&db_info->xml_library, L"is_killswitch");
+
+			ptr_tunnel = _app_wg_addtunnel (name, config_text, is_enabled, is_killswitch, NULL);
+
+			if (ptr_tunnel)
+				_r_obj_dereference (ptr_tunnel);
+
+			_r_obj_dereference (config_text);
+		}
+	}
+
+	if (name)
+		_r_obj_dereference (name);
+
+	if (config_b64)
+		_r_obj_dereference (config_b64);
 }
 
 _Success_ (NT_SUCCESS (return))
@@ -870,6 +970,23 @@ BOOLEAN _app_db_parse (
 				}
 			}
 
+			// load WireGuard tunnels
+			if (_r_xml_findchildbytagname (&db_info->xml_library, L"wireguard"))
+			{
+				PR_STRING def_tunnel = _r_xml_getattribute_string (&db_info->xml_library, L"default_tunnel");
+
+				while (_r_xml_enumchilditemsbytagname (&db_info->xml_library, L"item"))
+				{
+					_app_db_parse_wireguard (db_info);
+				}
+
+				if (!_r_obj_isstringempty (def_tunnel))
+					_app_wg_setdefaulttunnel (NULL, _r_str_gethash (&def_tunnel->sr, TRUE));
+
+				if (def_tunnel)
+					_r_obj_dereference (def_tunnel);
+			}
+
 			break;
 		}
 
@@ -936,6 +1053,7 @@ NTSTATUS _app_db_savetofile (
 	_app_db_save_rule (db_info);
 	_app_db_save_ruleconfig (db_info);
 	_app_db_save_autorules (db_info);
+	_app_db_save_wireguard (db_info);
 
 	_r_xml_writewhitespace (&db_info->xml_library, L"\r\n");
 	_r_xml_writeendelement (&db_info->xml_library);
@@ -1070,6 +1188,16 @@ VOID _app_db_save_app (
 		if (ptr_app->is_enabled)
 			_r_xml_setattribute_boolean (&db_info->xml_library, L"is_enabled", !!ptr_app->is_enabled);
 
+		if (ptr_app->wg_mode == WG_APP_MODE_BYPASS)
+		{
+			_r_xml_setattribute (&db_info->xml_library, L"wg_mode", L"bypass");
+		}
+		else if (ptr_app->wg_mode == WG_APP_MODE_TUNNEL && !_r_obj_isstringempty (ptr_app->wg_tunnel_name))
+		{
+			_r_xml_setattribute (&db_info->xml_library, L"wg_mode", L"tunnel");
+			_r_xml_setattribute (&db_info->xml_library, L"wg_tunnel", ptr_app->wg_tunnel_name->buffer);
+		}
+
 		_r_xml_writeendelement (&db_info->xml_library);
 	}
 
@@ -1142,6 +1270,19 @@ VOID _app_db_save_rule (
 		if (ptr_rule->is_enabled)
 			_r_xml_setattribute_boolean (&db_info->xml_library, L"is_enabled", !!ptr_rule->is_enabled);
 
+		if (!_r_obj_isstringempty (ptr_rule->rule_domains))
+			_r_xml_setattribute (&db_info->xml_library, L"domains", ptr_rule->rule_domains->buffer);
+
+		if (ptr_rule->wg_mode == WG_APP_MODE_BYPASS)
+		{
+			_r_xml_setattribute (&db_info->xml_library, L"wg_mode", L"bypass");
+		}
+		else if (ptr_rule->wg_mode == WG_APP_MODE_TUNNEL && !_r_obj_isstringempty (ptr_rule->wg_tunnel_name))
+		{
+			_r_xml_setattribute (&db_info->xml_library, L"wg_mode", L"tunnel");
+			_r_xml_setattribute (&db_info->xml_library, L"wg_tunnel", ptr_rule->wg_tunnel_name->buffer);
+		}
+
 		_r_xml_writeendelement (&db_info->xml_library);
 	}
 
@@ -1201,6 +1342,72 @@ VOID _app_db_save_autorules (
 	}
 
 	_r_queuedlock_releaseshared (&lock_autorules);
+}
+
+VOID _app_db_save_wireguard (
+	_Inout_ PDB_INFORMATION db_info
+)
+{
+	PITEM_WG_TUNNEL ptr_tunnel;
+	PR_STRING config_b64;
+	ULONG_PTR count;
+	ULONG def_hash;
+
+	count = _app_wg_gettunnelcount ();
+
+	if (count == 0)
+		return;
+
+	_app_db_writeelementstart (db_info, L"wireguard");
+
+	def_hash = _app_wg_getdefaulttunnel ();
+
+	if (def_hash != 0)
+	{
+		ptr_tunnel = _app_wg_gettunnelbyhash (def_hash);
+
+		if (ptr_tunnel)
+		{
+			_r_xml_setattribute (&db_info->xml_library, L"default_tunnel", ptr_tunnel->name->buffer);
+			_r_obj_dereference (ptr_tunnel);
+		}
+	}
+
+	for (ULONG_PTR i = 0; i < count; i++)
+	{
+		ptr_tunnel = _app_wg_gettunnelbyindex (i);
+
+		if (!ptr_tunnel)
+			continue;
+
+		// Tailscale exit nodes are discovered live from tailscaled; only persist WireGuard .conf tunnels
+		if (ptr_tunnel->kind != TUNNEL_KIND_WIREGUARD)
+		{
+			_r_obj_dereference (ptr_tunnel);
+			continue;
+		}
+
+		config_b64 = _app_wg_b64encode_string (ptr_tunnel->config_text);
+
+		if (config_b64)
+		{
+			_r_xml_writewhitespace (&db_info->xml_library, L"\r\n\t\t");
+			_r_xml_writestartelement (&db_info->xml_library, L"item");
+
+			_r_xml_setattribute (&db_info->xml_library, L"name", ptr_tunnel->name->buffer);
+			_r_xml_setattribute_boolean (&db_info->xml_library, L"is_enabled", ptr_tunnel->is_enabled);
+			_r_xml_setattribute_boolean (&db_info->xml_library, L"is_killswitch", ptr_tunnel->is_killswitch);
+			_r_xml_setattribute (&db_info->xml_library, L"config_b64", config_b64->buffer);
+
+			_r_xml_writeendelement (&db_info->xml_library);
+
+			_r_obj_dereference (config_b64);
+		}
+
+		_r_obj_dereference (ptr_tunnel);
+	}
+
+	_app_db_writeelementend (db_info);
 }
 
 VOID _app_db_save_ruleconfig (

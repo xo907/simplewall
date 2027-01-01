@@ -4,6 +4,7 @@
 #pragma once
 
 #include "routine.h"
+#include "routine_compat.h"
 
 #include "resource.h"
 #include "app.h"
@@ -149,6 +150,14 @@ typedef enum _ENUM_INFO_DATA2
 #define LV_GROUP_ID_BLOCKED 1
 #define LV_GROUP_ID_CUSTOM 2
 #define LV_HIDDEN_GROUP_ID GENERAL_ID
+
+#define _app_is_main_listview(id) (((id) >= IDC_APPS_PROFILE && (id) <= IDC_LOG) || ((id) == IDC_WIREGUARD))
+
+BOOLEAN _app_changefilters (
+	_In_ HWND hwnd,
+	_In_ BOOLEAN is_install,
+	_In_ BOOLEAN is_forced
+);
 
 #define STATUSBAR_PARTS_COUNT 3
 
@@ -303,6 +312,7 @@ typedef struct _ITEM_APP
 	PR_STRING real_path;
 	PR_STRING comment;
 	PR_STRING hash;
+	PR_STRING wg_tunnel_name;
 
 	PITEM_LOG notification;
 	PR_BYTE bytes; // service - PSECURITY_DESCRIPTOR / uwp - PSID (win8+)
@@ -314,10 +324,12 @@ typedef struct _ITEM_APP
 	LONG64 timer;
 
 	ULONG app_hash;
+	ULONG wg_tunnel_hash;
 
 	ENUM_TYPE_DATA type;
 
 	UINT8 profile; // reserved ffu!
+	UINT8 wg_mode; // ENUM_WG_APP_MODE
 
 	// runtime only, not saved: signature already checked against auto rules (own byte, not a bitfield, because it is written from the log thread)
 	volatile BOOLEAN is_autorulechecked;
@@ -373,8 +385,10 @@ typedef struct _ITEM_RULE
 	PR_STRING protocol_str;
 	PR_STRING rule_remote;
 	PR_STRING rule_local;
+	PR_STRING rule_domains;
 	PR_STRING comment;
 	PR_STRING name;
+	PR_STRING wg_tunnel_name;
 
 	union
 	{
@@ -400,11 +414,13 @@ typedef struct _ITEM_RULE
 	} DUMMYSTRUCTNAME2;
 
 	ULONG rule_hash;
+	ULONG wg_tunnel_hash;
 	ENUM_TYPE_DATA type;
 	FWP_ACTION_TYPE action;
 
 	UINT8 profile; // reserved ffu!
 	UINT8 weight;
+	UINT8 wg_mode; // ENUM_WG_APP_MODE
 } ITEM_RULE, *PITEM_RULE;
 
 typedef struct _ITEM_RULE_CONFIG

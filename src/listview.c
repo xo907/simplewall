@@ -180,6 +180,8 @@ VOID _app_listview_clearitems (
 	{
 		_r_listview_deleteallitems (hwnd, i);
 	}
+
+	_r_listview_deleteallitems (hwnd, IDC_WIREGUARD);
 }
 
 BOOLEAN _app_listview_islocked (
@@ -333,7 +335,7 @@ INT _app_listview_finditem (
 {
 	ULONG_PTR current_code;
 
-	if ((listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG) || listview_id == IDC_RULE_APPS_ID || listview_id == IDC_APP_RULES_ID)
+	if (_app_is_main_listview (listview_id) || listview_id == IDC_RULE_APPS_ID || listview_id == IDC_APP_RULES_ID)
 	{
 		for (INT i = 0; i < _r_listview_getitemcount (hwnd, listview_id); i++)
 		{
@@ -631,6 +633,12 @@ VOID _app_listview_refreshgroups (
 		group1_title = IDS_TRAY_SYSTEM_RULES;
 		group2_title = IDS_TRAY_USER_RULES;
 	}
+	else if (listview_id == IDC_WIREGUARD)
+	{
+		group1_title = IDS_GROUP_WG_ENABLED;
+		group2_title = IDS_GROUP_WG_DISABLED;
+		group3_title = IDS_GROUP_TS_NODES;
+	}
 	else
 	{
 		return; // unknown listview!
@@ -866,7 +874,7 @@ VOID _app_listview_setview (
 	view_type = is_mainview ? _r_calc_clamp (_r_config_getlong (L"ViewType", LV_VIEW_DETAILS, NULL), LV_VIEW_ICON, LV_VIEW_MAX) : LV_VIEW_DETAILS;
 	icons_size = is_mainview ? _r_calc_clamp (_r_config_getlong (L"IconSize", SHIL_SMALL, NULL), SHIL_LARGE, SHIL_LAST) : SHIL_SMALL;
 
-	if ((listview_id >= IDC_RULES_BLOCKLIST && listview_id <= IDC_RULES_CUSTOM) || listview_id == IDC_APP_RULES_ID)
+	if ((listview_id >= IDC_RULES_BLOCKLIST && listview_id <= IDC_RULES_CUSTOM) || listview_id == IDC_APP_RULES_ID || listview_id == IDC_WIREGUARD)
 	{
 		himg = (icons_size == SHIL_SMALL || icons_size == SHIL_SYSSMALL) ? config.himg_rules_small : config.himg_rules_large;
 	}

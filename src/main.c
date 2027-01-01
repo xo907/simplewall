@@ -1702,6 +1702,14 @@ VOID _app_addwindowtabs (
 	context->locale_id = IDS_TITLE_LOGGING;
 
 	_r_tab_additem (hwnd, IDC_TAB, INT_ERROR, L"", I_DEFAULT, (LPARAM)context);
+
+	// WireGuard tab
+	context = (PITEM_TAB_CONTEXT)_r_mem_allocate (sizeof (ITEM_TAB_CONTEXT));
+
+	context->listview_id = IDC_WIREGUARD;
+	context->locale_id = IDS_TAB_WIREGUARD;
+
+	_r_tab_additem (hwnd, IDC_TAB, INT_ERROR, L"", I_DEFAULT, (LPARAM)context);
 }
 
 VOID _app_tabs_init (
@@ -1750,8 +1758,16 @@ VOID _app_tabs_init (
 
 			if (tab_context->listview_id >= IDC_APPS_PROFILE && tab_context->listview_id <= IDC_APPS_UWP)
 			{
-				_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -80, LVCFMT_LEFT);
-				_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -20, LVCFMT_RIGHT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -65, LVCFMT_LEFT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -15, LVCFMT_RIGHT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 2, L"", -20, LVCFMT_LEFT);
+			}
+			else if (tab_context->listview_id == IDC_RULES_CUSTOM)
+			{
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -65, LVCFMT_LEFT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -10, LVCFMT_RIGHT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 2, L"", -10, LVCFMT_RIGHT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 3, L"", -15, LVCFMT_LEFT);
 			}
 			else
 			{
@@ -1805,6 +1821,23 @@ VOID _app_tabs_init (
 
 			_r_listview_addgroup (hwnd, tab_context->listview_id, LV_GROUP_ID_ALLOWED, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
 			_r_listview_addgroup (hwnd, tab_context->listview_id, LV_GROUP_ID_BLOCKED, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
+		}
+		else if (tab_context->listview_id == IDC_WIREGUARD)
+		{
+			_r_listview_setstyle (hwnd, tab_context->listview_id, style | LVS_EX_CHECKBOXES, TRUE);
+
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -20, LVCFMT_LEFT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -14, LVCFMT_LEFT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 2, L"", -18, LVCFMT_LEFT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 3, L"", -14, LVCFMT_LEFT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 4, L"", -10, LVCFMT_RIGHT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 5, L"", -8, LVCFMT_RIGHT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 6, L"", -8, LVCFMT_RIGHT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 7, L"", -8, LVCFMT_RIGHT);
+
+			_r_listview_addgroup (hwnd, tab_context->listview_id, 0, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
+			_r_listview_addgroup (hwnd, tab_context->listview_id, 1, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
+			_r_listview_addgroup (hwnd, tab_context->listview_id, 2, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
 		}
 
 		// add filter group
@@ -1909,6 +1942,9 @@ VOID _app_initialize (
 
 	// initialize auto rules list (publisher / path pattern)
 	_app_autorules_initialize ();
+
+	// initialize WireGuard multi-tunnel engine
+	_app_wg_initialize ();
 
 	// initialize rules configuration table
 	rules_config = _r_obj_createhashtable (sizeof (ITEM_RULE_CONFIG), 0x10, &_app_dereferenceruleconfig);
@@ -2030,6 +2066,21 @@ INT_PTR CALLBACK DlgProc (
 			_app_settab_id (hwnd, _r_config_getlong (L"CurrentTab", IDC_APPS_PROFILE, NULL));
 
 			_app_fileloggingenable ();
+
+			SetTimer (hwnd, WG_UI_TIMER_ID, 1000, NULL);
+
+			break;
+		}
+
+		case WM_TIMER:
+		{
+			if (wparam == WG_UI_TIMER_ID)
+			{
+				PITEM_TAB_CONTEXT tab_context = _app_listview_getcontext (hwnd, INT_ERROR);
+
+				if (tab_context && tab_context->listview_id == IDC_WIREGUARD)
+					_app_wg_listview_refresh (hwnd);
+			}
 
 			break;
 		}
@@ -2190,6 +2241,8 @@ INT_PTR CALLBACK DlgProc (
 
 		case WM_DESTROY:
 		{
+			KillTimer (hwnd, WG_UI_TIMER_ID);
+			_app_wg_uninitialize ();
 			_app_network_stop ();
 			_app_loginit (FALSE);
 
@@ -2233,13 +2286,21 @@ INT_PTR CALLBACK DlgProc (
 				{
 					_r_str_trimtonullterminator (&path->sr);
 
-					ptr_app = _app_addapplication (hwnd, DATA_UNKNOWN, path, NULL, NULL);
-
-					if (ptr_app)
+					if (_r_str_isendsswith2 (&path->sr, L".conf", TRUE))
 					{
-						app_hash = ptr_app->app_hash;
+						if (_app_wg_importfile (hwnd, path))
+							_app_settab_id (hwnd, IDC_WIREGUARD);
+					}
+					else
+					{
+						ptr_app = _app_addapplication (hwnd, DATA_UNKNOWN, path, NULL, NULL);
 
-						_r_obj_dereference (ptr_app);
+						if (ptr_app)
+						{
+							app_hash = ptr_app->app_hash;
+
+							_r_obj_dereference (ptr_app);
+						}
 					}
 				}
 
@@ -2397,7 +2458,7 @@ INT_PTR CALLBACK DlgProc (
 					lpnmlv = (LPNMLISTVIEW)lparam;
 					listview_id = (INT)(INT_PTR)lpnmlv->hdr.idFrom;
 
-					if (!(listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG))
+					if (!_app_is_main_listview (listview_id))
 						break;
 
 					if (_r_obj_isstringempty (config.search_string))
@@ -2418,7 +2479,7 @@ INT_PTR CALLBACK DlgProc (
 					LPNMLISTVIEW lpnmlv = (LPNMLISTVIEW)lparam;
 					PITEM_LISTVIEW_CONTEXT context;
 
-					if (!(lpnmlv->hdr.idFrom >= IDC_APPS_PROFILE && lpnmlv->hdr.idFrom <= IDC_LOG))
+					if (!_app_is_main_listview ((INT)(INT_PTR)lpnmlv->hdr.idFrom))
 						break;
 
 					context = (PITEM_LISTVIEW_CONTEXT)lpnmlv->lParam;
@@ -2587,6 +2648,9 @@ INT_PTR CALLBACK DlgProc (
 
 								_app_listview_unlock (hwnd, (INT)(INT_PTR)lpnmlv->hdr.idFrom);
 
+								if (lpnmlv->hdr.idFrom == IDC_RULES_CUSTOM)
+									_app_wg_rebuild_rules ();
+
 								if (_wfp_isfiltersinstalled ())
 								{
 									rules = _r_obj_createlist (1, NULL);
@@ -2602,6 +2666,24 @@ INT_PTR CALLBACK DlgProc (
 							}
 
 							_r_obj_dereference (ptr_rule);
+						}
+						else if (lpnmlv->hdr.idFrom == IDC_WIREGUARD)
+						{
+							PITEM_WG_TUNNEL ptr_tunnel;
+							ULONG tunnel_hash = (ULONG)_app_listview_getcontextcode (lpnmlv->lParam);
+
+							ptr_tunnel = _app_wg_gettunnelbyhash (tunnel_hash);
+
+							if (ptr_tunnel)
+							{
+								if (ptr_tunnel->is_enabled != is_enabled)
+								{
+									_app_wg_settunnelenabled (hwnd, ptr_tunnel, is_enabled);
+									is_changed = TRUE;
+								}
+
+								_r_obj_dereference (ptr_tunnel);
+							}
 						}
 
 						if (is_changed)
@@ -2645,7 +2727,7 @@ INT_PTR CALLBACK DlgProc (
 					if (lpnmlv->iItem == INT_ERROR)
 						break;
 
-					if (lpnmlv->hdr.idFrom >= IDC_APPS_PROFILE && lpnmlv->hdr.idFrom <= IDC_LOG)
+					if (_app_is_main_listview ((INT)(INT_PTR)lpnmlv->hdr.idFrom))
 					{
 						_r_wnd_sendcommand (hwnd, IDM_PROPERTIES, 0);
 					}
@@ -2817,10 +2899,85 @@ INT_PTR CALLBACK DlgProc (
 
 					return 0;
 				}
+				else if (ctrl_id >= IDX_WG_TUNNEL && ctrl_id < (IDX_WG_TUNNEL + WG_TUNNELS_MAX))
+				{
+					_app_wg_command_apptunnel (hwnd, ctrl_id);
+
+					return 0;
+				}
+				else if (ctrl_id >= IDX_WG_RULE_TUNNEL && ctrl_id < (IDX_WG_RULE_TUNNEL + WG_TUNNELS_MAX))
+				{
+					_app_wg_command_ruletunnel (hwnd, ctrl_id);
+
+					return 0;
+				}
 			}
 
 			switch (ctrl_id)
 			{
+				case IDM_WG_IMPORT:
+				{
+					_app_wg_importdialog (hwnd);
+					break;
+				}
+
+				case IDM_WG_ADD:
+				{
+					_app_wg_showeditor (hwnd, NULL);
+					break;
+				}
+
+				case IDM_TS_REFRESH:
+				{
+					_app_ts_refresh_async (hwnd);
+					break;
+				}
+
+				case IDM_TS_SYNCED:
+				{
+					_app_wg_listview_populate (hwnd);
+					_app_listview_updateby_id (hwnd, IDC_APPS_PROFILE, PR_UPDATE_FORCE);
+					_app_listview_updateby_id (hwnd, IDC_APPS_SERVICE, PR_UPDATE_FORCE);
+					_app_listview_updateby_id (hwnd, IDC_APPS_UWP, PR_UPDATE_FORCE);
+					_app_listview_updateby_id (hwnd, IDC_RULES_CUSTOM, PR_UPDATE_FORCE);
+					break;
+				}
+
+				case IDM_WG_RULE_DEFAULT:
+				case IDM_WG_RULE_BYPASS:
+				{
+					_app_wg_command_ruletunnel (hwnd, ctrl_id);
+					break;
+				}
+
+				case IDM_WG_SETDEFAULT:
+				{
+					INT item_id = _r_listview_getnextselected (hwnd, IDC_WIREGUARD, INT_ERROR);
+
+					if (item_id != INT_ERROR)
+					{
+						ULONG sel_hash = (ULONG)_app_listview_getitemcontext (hwnd, IDC_WIREGUARD, item_id);
+						ULONG cur_def = _app_wg_getdefaulttunnel ();
+
+						_app_wg_setdefaulttunnel (hwnd, (cur_def == sel_hash) ? 0 : sel_hash);
+
+						_app_listview_updateby_id (hwnd, IDC_WIREGUARD, PR_UPDATE_FORCE);
+						_app_listview_updateby_id (hwnd, IDC_APPS_PROFILE, PR_UPDATE_FORCE);
+						_app_listview_updateby_id (hwnd, IDC_APPS_SERVICE, PR_UPDATE_FORCE);
+						_app_listview_updateby_id (hwnd, IDC_APPS_UWP, PR_UPDATE_FORCE);
+						_app_profile_save (hwnd);
+					}
+
+					break;
+				}
+
+				case IDM_WG_APP_DEFAULT:
+				case IDM_WG_APP_BYPASS:
+				{
+					_app_wg_command_apptunnel (hwnd, ctrl_id);
+					break;
+				}
+
 				case IDM_AUTORULES:
 				{
 					_app_autorules_showmanager (hwnd);

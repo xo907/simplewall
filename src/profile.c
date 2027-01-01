@@ -1431,7 +1431,7 @@ BOOLEAN _app_isappused (
 	_In_ PITEM_APP ptr_app
 )
 {
-	return (ptr_app->is_enabled || ptr_app->is_silent || ptr_app->is_undeletable || _app_isapphaverule (ptr_app->app_hash, TRUE)) ? TRUE : FALSE;
+	return (ptr_app->is_enabled || ptr_app->is_silent || ptr_app->is_undeletable || (ptr_app->wg_mode != WG_APP_MODE_DEFAULT) || _app_isapphaverule (ptr_app->app_hash, TRUE)) ? TRUE : FALSE;
 }
 
 BOOLEAN _app_issystemhash (
@@ -1686,6 +1686,7 @@ CleanupExit:
 		if (hwnd)
 			_app_listview_clearitems (hwnd);
 
+		_app_wg_clear ();
 		_app_profile_refresh (hwnd);
 	}
 
@@ -1718,6 +1719,8 @@ CleanupExit:
 
 		if (hwnd)
 			_app_listview_additems (hwnd);
+
+		_app_wg_syncall (hwnd);
 	}
 
 	_app_db_destroy (&db_info);

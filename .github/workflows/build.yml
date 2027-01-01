@@ -1,0 +1,94 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  test-wireguard-core:
+    name: WireGuard Core Unit Tests (Linux ASan/UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout simplewall
+        uses: actions/checkout@v4
+
+      - name: Compile and run WireGuard core unit tests
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
+            tests/test_wireguard.c src/wg_crypto.c src/wg_protocol.c src/wg_config.c src/tailscale_parse.c src/wg_routing.c \
+            -o test_wireguard
+          ./test_wireguard
+
+  build-windows:
+    name: Windows MSVC Build (${{ matrix.platform }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ x64 ]
+    steps:
+      - name: Checkout simplewall
+        uses: actions/checkout@v4
+        with:
+          path: simplewall
+
+      - name: Checkout henrypp/routine sibling dependency
+        uses: actions/checkout@v4
+        with:
+          repository: henrypp/routine
+          path: routine
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: nuget/setup-nuget@v2
+
+      - name: Restore NuGet packages
+        working-directory: simplewall
+        run: nuget restore simplewall.sln
+
+      - name: Build simplewall (Release|${{ matrix.platform }})
+        shell: pwsh
+        working-directory: simplewall
+        run: |
+          # Use v145 if installed on the runner, otherwise fall back to v143 (VS 2022)
+          $vsInstall = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $toolset = if (Test-Path "$vsInstall\MSBuild\Microsoft\VC\v180") { "v145" } else { "v143" }
+          Write-Host "Using PlatformToolset=$toolset"
+          msbuild simplewall.sln /p:Configuration=Release /p:Platform=${{ matrix.platform }} /p:PlatformToolset=$toolset /m
+
+      - name: Compile and run WireGuard core unit tests (MSVC /W3 /WX)
+        shell: pwsh
+        working-directory: simplewall
+        run: |
+          $vsInstall = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" && cl /nologo /W3 /WX /std:clatest /O2 tests\test_wireguard.c src\wg_crypto.c src\wg_protocol.c src\wg_config.c src\tailscale_parse.c src\wg_routing.c bcrypt.lib /Fe:test_wireguard.exe && test_wireguard.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download official WHQL-signed WinDivert 2.2.2 runtime
+        shell: pwsh
+        run: |
+          $url = "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip"
+          Invoke-WebRequest -Uri $url -OutFile WinDivert.zip
+          Expand-Archive -Path WinDivert.zip -DestinationPath windivert_pkg -Force
+          $dest = "simplewall\bin\64"
+          $dll = Get-ChildItem -Path windivert_pkg -Recurse -Filter "WinDivert.dll" | Where-Object { $_.DirectoryName -match "x64" } | Select-Object -First 1
+          $sys = Get-ChildItem -Path windivert_pkg -Recurse -Filter "WinDivert64.sys" | Where-Object { $_.DirectoryName -match "x64" } | Select-Object -First 1
+          Copy-Item $dll.FullName -Destination $dest -Force
+          Copy-Item $sys.FullName -Destination $dest -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simplewall-${{ matrix.platform }}-wireguard
+          path: |
+            simplewall/bin/64/simplewall.exe
+            simplewall/bin/64/WinDivert.dll
+            simplewall/bin/64/WinDivert64.sys
+            simplewall/bin/profile_internal.bin
+            simplewall/bin/simplewall.lng

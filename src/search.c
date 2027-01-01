@@ -399,6 +399,10 @@ BOOLEAN _app_search_applyfilteritem (
 			if (!_r_obj_isstringempty (ptr_app->comment) && _app_search_isstringfound (&ptr_app->comment->sr, &search_string->sr, context, &is_changed))
 				goto CleanupExit;
 
+			// wireguard tunnel name
+			if (!_r_obj_isstringempty (ptr_app->wg_tunnel_name) && _app_search_isstringfound (&ptr_app->wg_tunnel_name->sr, &search_string->sr, context, &is_changed))
+				goto CleanupExit;
+
 			break;
 		}
 
@@ -426,6 +430,14 @@ BOOLEAN _app_search_applyfilteritem (
 
 			// comment
 			if (!_r_obj_isstringempty (ptr_rule->comment) && _app_search_isstringfound (&ptr_rule->comment->sr, &search_string->sr, context, &is_changed))
+				goto CleanupExit;
+
+			// domains
+			if (!_r_obj_isstringempty (ptr_rule->rule_domains) && _app_search_isstringfound (&ptr_rule->rule_domains->sr, &search_string->sr, context, &is_changed))
+				goto CleanupExit;
+
+			// tunnel
+			if (!_r_obj_isstringempty (ptr_rule->wg_tunnel_name) && _app_search_isstringfound (&ptr_rule->wg_tunnel_name->sr, &search_string->sr, context, &is_changed))
 				goto CleanupExit;
 
 			break;
@@ -550,6 +562,35 @@ BOOLEAN _app_search_applyfilteritem (
 
 			break;
 		}
+
+		case IDC_WIREGUARD:
+		{
+			PITEM_WG_TUNNEL ptr_tunnel = _app_wg_gettunnelbyhash ((ULONG)context->id_code);
+
+			if (!ptr_tunnel)
+				goto CleanupExit;
+
+			if (ptr_tunnel->name && _app_search_isstringfound (&ptr_tunnel->name->sr, &search_string->sr, context, &is_changed))
+			{
+				_r_obj_dereference (ptr_tunnel);
+				goto CleanupExit;
+			}
+
+			if (ptr_tunnel->endpoint_str && _app_search_isstringfound (&ptr_tunnel->endpoint_str->sr, &search_string->sr, context, &is_changed))
+			{
+				_r_obj_dereference (ptr_tunnel);
+				goto CleanupExit;
+			}
+
+			if (ptr_tunnel->address_str && _app_search_isstringfound (&ptr_tunnel->address_str->sr, &search_string->sr, context, &is_changed))
+			{
+				_r_obj_dereference (ptr_tunnel);
+				goto CleanupExit;
+			}
+
+			_r_obj_dereference (ptr_tunnel);
+			break;
+		}
 	}
 
 CleanupExit:
@@ -578,7 +619,7 @@ VOID _app_search_applyfilter (
 	_In_opt_ PR_STRING search_string
 )
 {
-	if (!((listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG) || listview_id == IDC_RULE_APPS_ID || listview_id == IDC_APP_RULES_ID))
+	if (!(_app_is_main_listview (listview_id) || listview_id == IDC_RULE_APPS_ID || listview_id == IDC_APP_RULES_ID))
 		return;
 
 	_app_search_applyfiltercallback (hwnd, listview_id, search_string);

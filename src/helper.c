@@ -26,6 +26,9 @@ VOID NTAPI _app_dereferenceapp (
 
 	if (ptr_item->guids)
 		_r_obj_dereference (ptr_item->guids);
+
+	if (ptr_item->wg_tunnel_name)
+		_r_obj_dereference (ptr_item->wg_tunnel_name);
 }
 
 VOID NTAPI _app_dereferenceappinfo (
@@ -140,6 +143,12 @@ VOID NTAPI _app_dereferencerule (
 
 	if (ptr_item->name)
 		_r_obj_dereference (ptr_item->name);
+
+	if (ptr_item->rule_domains)
+		_r_obj_dereference (ptr_item->rule_domains);
+
+	if (ptr_item->wg_tunnel_name)
+		_r_obj_dereference (ptr_item->wg_tunnel_name);
 }
 
 VOID _app_addcachetable (

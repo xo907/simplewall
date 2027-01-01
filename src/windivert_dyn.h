@@ -1,0 +1,189 @@
+// simplewall
+// Copyright (c) 2016-2026 Henry++
+// Dynamic WinDivert 2.2 ABI definitions and runtime loader (no link-time .lib required)
+
+#pragma once
+
+#include <windows.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum _WINDIVERT_LAYER
+{
+	WINDIVERT_LAYER_NETWORK = 0,
+	WINDIVERT_LAYER_NETWORK_FORWARD = 1,
+	WINDIVERT_LAYER_FLOW = 2,
+	WINDIVERT_LAYER_SOCKET = 3,
+	WINDIVERT_LAYER_REFLECT = 4,
+} WINDIVERT_LAYER;
+
+typedef enum _WINDIVERT_EVENT
+{
+	WINDIVERT_EVENT_NETWORK_PACKET = 0,
+	WINDIVERT_EVENT_FLOW_ESTABLISHED = 1,
+	WINDIVERT_EVENT_FLOW_DELETED = 2,
+	WINDIVERT_EVENT_SOCKET_BIND = 3,
+	WINDIVERT_EVENT_SOCKET_CONNECT = 4,
+	WINDIVERT_EVENT_SOCKET_LISTEN = 5,
+	WINDIVERT_EVENT_SOCKET_ACCEPT = 6,
+	WINDIVERT_EVENT_SOCKET_CLOSE = 7,
+	WINDIVERT_EVENT_REFLECT_OPEN = 8,
+	WINDIVERT_EVENT_REFLECT_CLOSE = 9,
+} WINDIVERT_EVENT;
+
+typedef enum _WINDIVERT_SHUTDOWN
+{
+	WINDIVERT_SHUTDOWN_RECV = 0x1,
+	WINDIVERT_SHUTDOWN_SEND = 0x2,
+	WINDIVERT_SHUTDOWN_BOTH = 0x3,
+} WINDIVERT_SHUTDOWN;
+
+typedef enum _WINDIVERT_PARAM
+{
+	WINDIVERT_PARAM_QUEUE_LENGTH = 0,
+	WINDIVERT_PARAM_QUEUE_TIME = 1,
+	WINDIVERT_PARAM_QUEUE_SIZE = 2,
+	WINDIVERT_PARAM_VERSION_MAJOR = 3,
+	WINDIVERT_PARAM_VERSION_MINOR = 4,
+} WINDIVERT_PARAM;
+
+#define WINDIVERT_FLAG_SNIFF 0x0001ULL
+#define WINDIVERT_FLAG_DROP 0x0002ULL
+#define WINDIVERT_FLAG_RECV_ONLY 0x0004ULL
+#define WINDIVERT_FLAG_SEND_ONLY 0x0008ULL
+#define WINDIVERT_FLAG_NO_INSTALL 0x0010ULL
+#define WINDIVERT_FLAG_FRAGMENTS 0x0020ULL
+
+#define WINDIVERT_MTU_MAX (40 + 0xFFFF)
+
+typedef struct _WINDIVERT_DATA_NETWORK
+{
+	UINT32 IfIdx;
+	UINT32 SubIfIdx;
+} WINDIVERT_DATA_NETWORK, *PWINDIVERT_DATA_NETWORK;
+
+typedef struct _WINDIVERT_DATA_FLOW
+{
+	UINT64 EndpointId;
+	UINT64 ParentEndpointId;
+	UINT32 ProcessId;
+	UINT32 LocalAddr[4];
+	UINT32 RemoteAddr[4];
+	UINT16 LocalPort;
+	UINT16 RemotePort;
+	UINT8 Protocol;
+} WINDIVERT_DATA_FLOW, *PWINDIVERT_DATA_FLOW;
+
+typedef struct _WINDIVERT_DATA_SOCKET
+{
+	UINT64 EndpointId;
+	UINT64 ParentEndpointId;
+	UINT32 ProcessId;
+	UINT32 LocalAddr[4];
+	UINT32 RemoteAddr[4];
+	UINT16 LocalPort;
+	UINT16 RemotePort;
+	UINT8 Protocol;
+} WINDIVERT_DATA_SOCKET, *PWINDIVERT_DATA_SOCKET;
+
+typedef struct _WINDIVERT_DATA_REFLECT
+{
+	INT64 Timestamp;
+	UINT32 ProcessId;
+	WINDIVERT_LAYER Layer;
+	UINT64 Flags;
+	INT16 Priority;
+} WINDIVERT_DATA_REFLECT, *PWINDIVERT_DATA_REFLECT;
+
+typedef struct _WINDIVERT_ADDRESS
+{
+	INT64 Timestamp;
+	UINT32 Layer : 8;
+	UINT32 Event : 8;
+	UINT32 Sniffed : 1;
+	UINT32 Outbound : 1;
+	UINT32 Loopback : 1;
+	UINT32 Impostor : 1;
+	UINT32 IPv6 : 1;
+	UINT32 IPChecksum : 1;
+	UINT32 TCPChecksum : 1;
+	UINT32 UDPChecksum : 1;
+	UINT32 Reserved1 : 8;
+	UINT32 Reserved2;
+	union
+	{
+		WINDIVERT_DATA_NETWORK Network;
+		WINDIVERT_DATA_FLOW Flow;
+		WINDIVERT_DATA_SOCKET Socket;
+		WINDIVERT_DATA_REFLECT Reflect;
+		UINT8 Reserved3[64];
+	};
+} WINDIVERT_ADDRESS, *PWINDIVERT_ADDRESS;
+
+C_ASSERT (sizeof (WINDIVERT_ADDRESS) == 80);
+
+// WinDivert exports use __cdecl calling convention!
+typedef HANDLE (__cdecl *PFN_WINDIVERT_OPEN) (
+	_In_ const char *filter,
+	_In_ WINDIVERT_LAYER layer,
+	_In_ INT16 priority,
+	_In_ UINT64 flags
+);
+
+typedef BOOL (__cdecl *PFN_WINDIVERT_RECV) (
+	_In_ HANDLE handle,
+	_Out_writes_bytes_opt_ (packetLen) PVOID pPacket,
+	_In_ UINT packetLen,
+	_Out_opt_ UINT *pRecvLen,
+	_Out_opt_ PWINDIVERT_ADDRESS pAddr
+);
+
+typedef BOOL (__cdecl *PFN_WINDIVERT_SEND) (
+	_In_ HANDLE handle,
+	_In_reads_bytes_ (packetLen) const VOID *pPacket,
+	_In_ UINT packetLen,
+	_Out_opt_ UINT *pSendLen,
+	_In_ const WINDIVERT_ADDRESS *pAddr
+);
+
+typedef BOOL (__cdecl *PFN_WINDIVERT_SHUTDOWN) (
+	_In_ HANDLE handle,
+	_In_ WINDIVERT_SHUTDOWN how
+);
+
+typedef BOOL (__cdecl *PFN_WINDIVERT_CLOSE) (
+	_In_ HANDLE handle
+);
+
+typedef BOOL (__cdecl *PFN_WINDIVERT_SETPARAM) (
+	_In_ HANDLE handle,
+	_In_ WINDIVERT_PARAM param,
+	_In_ UINT64 value
+);
+
+typedef BOOL (__cdecl *PFN_WINDIVERT_HELPER_CALC_CHECKSUMS) (
+	_Inout_updates_bytes_ (packetLen) PVOID pPacket,
+	_In_ UINT packetLen,
+	_Inout_opt_ PWINDIVERT_ADDRESS pAddr,
+	_In_ UINT64 flags
+);
+
+typedef struct _WINDIVERT_API
+{
+	HMODULE hmodule;
+	PFN_WINDIVERT_OPEN Open;
+	PFN_WINDIVERT_RECV Recv;
+	PFN_WINDIVERT_SEND Send;
+	PFN_WINDIVERT_SHUTDOWN Shutdown;
+	PFN_WINDIVERT_CLOSE Close;
+	PFN_WINDIVERT_SETPARAM SetParam;
+	PFN_WINDIVERT_HELPER_CALC_CHECKSUMS HelperCalcChecksums;
+	BOOLEAN is_loaded;
+} WINDIVERT_API, *PWINDIVERT_API;
+
+#ifdef __cplusplus
+}
+#endif

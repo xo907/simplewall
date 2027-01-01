@@ -138,6 +138,7 @@ VOID _app_message_localize (
 		// file submenu
 		_r_menu_setitemtextformat (hmenu, IDM_SETTINGS, FALSE, L"%s...\tF2", _r_locale_getstring (IDS_SETTINGS));
 		_r_menu_setitemtextformat (hmenu, IDM_ADD_FILE, FALSE, L"%s...", _r_locale_getstring (IDS_ADD_FILE));
+		_r_menu_setitemtextformat (hmenu, IDM_WG_IMPORT, FALSE, L"%s...", _r_locale_getstring (IDS_WG_IMPORT));
 		_r_menu_setitemtextformat (hmenu, IDM_IMPORT, FALSE, L"%s...\tCtrl+O", _r_locale_getstring (IDS_IMPORT));
 		_r_menu_setitemtextformat (hmenu, IDM_EXPORT, FALSE, L"%s...\tCtrl+S", _r_locale_getstring (IDS_EXPORT));
 		_r_menu_setitemtextformat (hmenu, IDM_EXIT, FALSE, _r_locale_getstring (IDS_EXIT));
@@ -294,6 +295,7 @@ VOID _app_message_localize (
 			{
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 0, _r_locale_getstring (IDS_NAME), 0);
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 1, _r_locale_getstring (IDS_ADDED), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 2, _r_locale_getstring (IDS_WG_TUNNEL), 0);
 
 				break;
 			}
@@ -305,6 +307,9 @@ VOID _app_message_localize (
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 0, _r_locale_getstring (IDS_NAME), 0);
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 1, _r_locale_getstring (IDS_PROTOCOL), 0);
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 2, _r_locale_getstring (IDS_DIRECTION), 0);
+
+				if (tab_context->listview_id == IDC_RULES_CUSTOM)
+					_r_listview_setcolumn (hwnd, tab_context->listview_id, 3, _r_locale_getstring (IDS_WG_TUNNEL), 0);
 
 				break;
 			}
@@ -371,6 +376,20 @@ VOID _app_message_localize (
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 8, _r_locale_getstring (IDS_PROTOCOL), 0);
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 9, _r_locale_getstring (IDS_DIRECTION), 0);
 				_r_listview_setcolumn (hwnd, tab_context->listview_id, 10, _r_locale_getstring (IDS_FILTER), 0);
+
+				break;
+			}
+
+			case IDC_WIREGUARD:
+			{
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 0, _r_locale_getstring (IDS_NAME), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 1, _r_locale_getstring (IDS_STATE), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 2, _r_locale_getstring (IDS_WG_ENDPOINT), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 3, _r_locale_getstring (IDS_ADDRESS), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 4, _r_locale_getstring (IDS_WG_HANDSHAKE), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 5, _r_locale_getstring (IDS_WG_RX), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 6, _r_locale_getstring (IDS_WG_TX), 0);
+				_r_listview_setcolumn (hwnd, tab_context->listview_id, 7, _r_locale_getstring (IDS_TAB_APPS), 0);
 
 				break;
 			}
@@ -552,7 +571,7 @@ VOID _app_message_contextmenu (
 	_In_ LPNMITEMACTIVATE lpnmlv
 )
 {
-	HMENU hmenu, hsubmenu_rules = NULL, hsubmenu_timers = NULL;
+	HMENU hmenu, hsubmenu_rules = NULL, hsubmenu_timers = NULL, hsubmenu_wg = NULL;
 	PR_STRING column_text = NULL, localized_string = NULL;
 	PITEM_NETWORK ptr_network;
 	PITEM_APP ptr_app = NULL;
@@ -560,12 +579,12 @@ VOID _app_message_contextmenu (
 	INT listview_id;
 	BOOLEAN is_checked = FALSE;
 
-	if (lpnmlv->iItem == INT_ERROR)
-		return;
-
 	listview_id = (INT)(INT_PTR)lpnmlv->hdr.idFrom;
 
-	if (!(listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG))
+	if (lpnmlv->iItem == INT_ERROR && listview_id != IDC_WIREGUARD)
+		return;
+
+	if (!_app_is_main_listview (listview_id))
 		return;
 
 	hmenu = CreatePopupMenu ();
@@ -573,7 +592,7 @@ VOID _app_message_contextmenu (
 	if (!hmenu)
 		return;
 
-	app_hash = _app_listview_getappcontext (hwnd, listview_id, lpnmlv->iItem);
+	app_hash = (lpnmlv->iItem != INT_ERROR) ? _app_listview_getappcontext (hwnd, listview_id, lpnmlv->iItem) : 0;
 
 	switch (listview_id)
 	{
@@ -591,6 +610,15 @@ VOID _app_message_contextmenu (
 			hsubmenu_timers = CreatePopupMenu ();
 
 			_app_generate_appmenu (hmenu, hsubmenu_rules, hsubmenu_timers, app_hash);
+
+			hsubmenu_wg = CreatePopupMenu ();
+
+			if (hsubmenu_wg)
+			{
+				_r_menu_addsubmenu (hmenu, MAXUINT, hsubmenu_wg, _r_locale_getstring (IDS_TAB_WIREGUARD));
+				_app_wg_generatemenu (hsubmenu_wg, app_hash);
+				_r_menu_addseparator (hmenu);
+			}
 
 			_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_EXPLORE), L"\tCtrl+E"));
 			_r_menu_additem (hmenu, IDM_EXPLORE, localized_string->buffer);
@@ -653,6 +681,8 @@ VOID _app_message_contextmenu (
 
 			if (listview_id == IDC_RULES_CUSTOM)
 			{
+				PITEM_RULE ptr_rule_ctx;
+
 				_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_DELETE), L"\tDel"));
 				_r_menu_additem (hmenu, IDM_DELETE, localized_string->buffer);
 
@@ -660,6 +690,22 @@ VOID _app_message_contextmenu (
 
 				if (_app_getruleinfobyid (hash_code, INFO_IS_READONLY, &is_checked, sizeof (BOOLEAN)) && is_checked)
 					_r_menu_enableitem (hmenu, IDM_DELETE, FALSE, FALSE);
+
+				ptr_rule_ctx = _app_getrulebyid (hash_code);
+
+				if (ptr_rule_ctx)
+				{
+					hsubmenu_wg = CreatePopupMenu ();
+
+					if (hsubmenu_wg)
+					{
+						_r_menu_addseparator (hmenu);
+						_r_menu_addsubmenu (hmenu, MAXUINT, hsubmenu_wg, _r_locale_getstring (IDS_TAB_WIREGUARD));
+						_app_wg_generaterulemenu (hsubmenu_wg, ptr_rule_ctx);
+					}
+
+					_r_obj_dereference (ptr_rule_ctx);
+				}
 			}
 
 			_r_menu_addseparator (hmenu);
@@ -751,6 +797,15 @@ VOID _app_message_contextmenu (
 
 			_app_generate_appmenu (hmenu, hsubmenu_rules, hsubmenu_timers, app_hash);
 
+			hsubmenu_wg = CreatePopupMenu ();
+
+			if (hsubmenu_wg)
+			{
+				_r_menu_addsubmenu (hmenu, MAXUINT, hsubmenu_wg, _r_locale_getstring (IDS_TAB_WIREGUARD));
+				_app_wg_generatemenu (hsubmenu_wg, app_hash);
+				_r_menu_addseparator (hmenu);
+			}
+
 			_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_EXPLORE), L"\tCtrl+E"));
 			_r_menu_additem (hmenu, IDM_EXPLORE, localized_string->buffer);
 
@@ -790,6 +845,58 @@ VOID _app_message_contextmenu (
 
 			break;
 		}
+
+		case IDC_WIREGUARD:
+		{
+			_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_WG_IMPORT), L"..."));
+			_r_menu_additem (hmenu, IDM_WG_IMPORT, localized_string->buffer);
+
+			_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_WG_NEW), L"..."));
+			_r_menu_additem (hmenu, IDM_WG_ADD, localized_string->buffer);
+
+			_r_menu_additem (hmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
+
+			if (lpnmlv->iItem != INT_ERROR)
+			{
+				ULONG sel_hash = (ULONG)_app_listview_getitemcontext (hwnd, listview_id, lpnmlv->iItem);
+				BOOLEAN is_def = (sel_hash != 0 && sel_hash == _app_wg_getdefaulttunnel ());
+
+				_r_menu_addseparator (hmenu);
+
+				_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_EDIT2), L"...\tEnter"));
+				_r_menu_additem_ex (hmenu, IDM_PROPERTIES, localized_string->buffer, MF_DEFAULT);
+
+				_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_DELETE), L"\tDel"));
+				_r_menu_additem (hmenu, IDM_DELETE, localized_string->buffer);
+
+				_r_menu_additem (hmenu, IDM_WG_SETDEFAULT, _r_locale_getstring (is_def ? IDS_WG_CLEARDEFAULT : IDS_WG_SETDEFAULT));
+
+				_r_menu_addseparator (hmenu);
+				_r_menu_additem (hmenu, IDM_CHECK, _r_locale_getstring (IDS_CHECK));
+				_r_menu_additem (hmenu, IDM_UNCHECK, _r_locale_getstring (IDS_UNCHECK));
+				_r_menu_addseparator (hmenu);
+
+				_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_SELECT_ALL), L"\tCtrl+A"));
+				_r_menu_additem (hmenu, IDM_SELECT_ALL, localized_string->buffer);
+
+				_r_menu_addseparator (hmenu);
+
+				_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_COPY), L"\tCtrl+C"));
+				_r_menu_additem (hmenu, IDM_COPY, localized_string->buffer);
+
+				column_text = _r_listview_getcolumntext (hwnd, listview_id, lpnmlv->iSubItem);
+
+				if (column_text)
+				{
+					_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (4, _r_locale_getstring (IDS_COPY), L" \"", column_text->buffer, L"\""));
+					_r_menu_additem (hmenu, IDM_COPY_VALUE, localized_string->buffer);
+
+					_r_obj_dereference (column_text);
+				}
+			}
+
+			break;
+		}
 	}
 
 	_r_menu_popup (hmenu, hwnd, NULL, (LPARAM)lpnmlv->iSubItem);
@@ -805,6 +912,9 @@ VOID _app_message_contextmenu (
 
 	if (hsubmenu_timers)
 		DestroyMenu (hsubmenu_timers);
+
+	if (hsubmenu_wg)
+		DestroyMenu (hsubmenu_wg);
 
 	DestroyMenu (hmenu);
 }
@@ -826,7 +936,7 @@ VOID _app_message_contextmenu_columns (
 
 	listview_id = GetDlgCtrlID (hlistview);
 
-	if (!(listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG))
+	if (!_app_is_main_listview (listview_id))
 		return;
 
 	hmenu = CreatePopupMenu ();
@@ -1146,6 +1256,20 @@ VOID _app_displayinfoapp_callback (
 
 				break;
 			}
+
+			case 2:
+			{
+				string = _app_wg_getappdisplayname (ptr_app);
+
+				if (string)
+				{
+					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, string->buffer);
+
+					_r_obj_dereference (string);
+				}
+
+				break;
+			}
 		}
 	}
 
@@ -1247,6 +1371,23 @@ VOID _app_displayinforule_callback (
 					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, string->buffer);
 
 					_r_obj_dereference (string);
+				}
+
+				break;
+			}
+
+			case 3:
+			{
+				if (listview_id == IDC_RULES_CUSTOM)
+				{
+					string = _app_wg_getruledisplayname (ptr_rule);
+
+					if (string)
+					{
+						_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, string->buffer);
+
+						_r_obj_dereference (string);
+					}
 				}
 
 				break;
@@ -1746,6 +1887,20 @@ BOOLEAN _app_message_displayinfo (
 
 			break;
 		}
+
+		case IDC_WIREGUARD:
+		{
+			PITEM_WG_TUNNEL ptr_tunnel = _app_wg_gettunnelbyhash ((ULONG)index);
+
+			if (ptr_tunnel)
+			{
+				_app_wg_displayinfo_callback (ptr_tunnel, lpnmlv);
+				_r_obj_dereference (ptr_tunnel);
+				return TRUE;
+			}
+
+			break;
+		}
 	}
 
 	return FALSE;
@@ -2180,8 +2335,39 @@ VOID _app_command_checkbox (
 			}
 		}
 
-		if (is_changed && _wfp_isfiltersinstalled ())
-			_wfp_createrulefilters (_wfp_getenginehandle (), rules, DBG_ARG, FALSE);
+		if (is_changed)
+		{
+			_app_wg_rebuild_rules ();
+
+			if (_wfp_isfiltersinstalled ())
+				_wfp_createrulefilters (_wfp_getenginehandle (), rules, DBG_ARG, FALSE);
+		}
+	}
+	else if (tab_context->listview_id == IDC_WIREGUARD)
+	{
+		while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+		{
+			PITEM_WG_TUNNEL ptr_tunnel;
+
+			hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
+			ptr_tunnel = _app_wg_gettunnelbyhash (hash_code);
+
+			if (!ptr_tunnel)
+				continue;
+
+			if (ptr_tunnel->is_enabled != new_val)
+			{
+				_app_wg_settunnelenabled (hwnd, ptr_tunnel, new_val);
+
+				_app_listview_lock (hwnd, tab_context->listview_id);
+				_r_listview_setitemcheck (hwnd, tab_context->listview_id, item_id, new_val);
+				_app_listview_unlock (hwnd, tab_context->listview_id);
+
+				is_changed = TRUE;
+			}
+
+			_r_obj_dereference (ptr_tunnel);
+		}
 	}
 
 	if (is_changed)
@@ -2215,7 +2401,7 @@ VOID _app_command_delete (
 
 	tab_context = _app_listview_getcontext (hwnd, INT_ERROR);
 
-	if (!tab_context || (tab_context->listview_id != IDC_APPS_PROFILE && tab_context->listview_id != IDC_RULES_CUSTOM && tab_context->listview_id != IDC_NETWORK))
+	if (!tab_context || (tab_context->listview_id != IDC_APPS_PROFILE && tab_context->listview_id != IDC_RULES_CUSTOM && tab_context->listview_id != IDC_NETWORK && tab_context->listview_id != IDC_WIREGUARD))
 		return;
 
 	selected_count = _r_listview_getselectedcount (hwnd, tab_context->listview_id);
@@ -2380,10 +2566,20 @@ VOID _app_command_delete (
 
 			_r_obj_dereference (ptr_network);
 		}
+		else if (tab_context->listview_id == IDC_WIREGUARD)
+		{
+			hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, i);
+
+			if (_app_wg_removetunnel (hwnd, hash_code))
+				_r_listview_deleteitem (hwnd, tab_context->listview_id, i);
+		}
 	}
 
 	if (!_r_obj_isempty (guids) && _wfp_isfiltersinstalled ())
 		_wfp_destroyfilters_array (_wfp_getenginehandle (), guids, DBG_ARG);
+
+	if (tab_context->listview_id == IDC_RULES_CUSTOM)
+		_app_wg_rebuild_rules ();
 
 	_app_listview_updateby_id (hwnd, tab_context->listview_id, 0);
 
@@ -2781,6 +2977,22 @@ VOID _app_command_properties (
 			}
 
 			_r_obj_dereference (ptr_log);
+
+			break;
+		}
+
+		case IDC_WIREGUARD:
+		{
+			PITEM_WG_TUNNEL ptr_tunnel;
+
+			hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
+			ptr_tunnel = _app_wg_gettunnelbyhash (hash_code);
+
+			if (ptr_tunnel)
+			{
+				_app_wg_showeditor (hwnd, ptr_tunnel);
+				_r_obj_dereference (ptr_tunnel);
+			}
 
 			break;
 		}
