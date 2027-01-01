@@ -8,6 +8,39 @@
 #define _r_obj_isbyteempty(byte_obj) \
 	((byte_obj) == NULL || (byte_obj)->length == 0 || (byte_obj)->buffer == NULL)
 
+// Types & constants added in newer routine releases
+typedef const R_STRINGREF *PCR_STRINGREF;
+typedef const SID *PCSID;
+
+#ifndef GENERAL_ID
+#define GENERAL_ID 0x7FFF
+#endif
+
+#ifndef PR_SIZE_BUFFER_MINIMUM
+#define PR_SIZE_BUFFER_MINIMUM (64 * 1024 * 1024)
+#endif
+
+#ifndef IN6_IS_ADDR_ULA
+#define IN6_IS_ADDR_ULA(a) ((((const UCHAR *)(a))[0] & 0xFE) == 0xFC)
+#endif
+
+typedef BOOL (WINAPI *CCAAC2)(
+	_Out_ HCATADMIN *phCatAdmin,
+	_In_opt_ const GUID *pgSubsystem,
+	_In_opt_ PCWSTR pwszHashAlgorithm,
+	_In_opt_ PVOID pStrongHashPolicy,
+	_In_ DWORD dwFlags
+);
+
+typedef BOOL (WINAPI *CCAHFFH2)(
+	_In_ HCATADMIN hCatAdmin,
+	_In_ HANDLE hFile,
+	_Inout_ DWORD *pcbHash,
+	_Out_writes_bytes_to_opt_(*pcbHash, *pcbHash) BYTE *pbHash,
+	_In_ DWORD dwFlags
+);
+
+// Simple renames
 #define _r_fs_isexists _r_fs_exists
 #define _r_button_setcheck _r_ctrl_checkbutton
 #define _r_button_ischecked _r_ctrl_isbuttonchecked
@@ -19,6 +52,531 @@
 #define _r_tooltip_settext _r_ctrl_settiptext
 #define _r_wnd_sendcommand _r_ctrl_sendcommand
 
+// Config APIs: newer routine unified the _ex (section_name) signatures into the base names
+#define _r_config_getboolean _r_config_getboolean_ex
+#define _r_config_getlong _r_config_getlong_ex
+#define _r_config_getlong64 _r_config_getlong64_ex
+#define _r_config_getulong _r_config_getulong_ex
+#define _r_config_getulong64 _r_config_getulong64_ex
+#define _r_config_getfont _r_config_getfont_ex
+#define _r_config_getstringexpand _r_config_getstringexpand_ex
+#define _r_config_getstring _r_config_getstring_ex
+#define _r_config_setboolean _r_config_setboolean_ex
+#define _r_config_setlong _r_config_setlong_ex
+#define _r_config_setlong64 _r_config_setlong64_ex
+#define _r_config_setulong _r_config_setulong_ex
+#define _r_config_setulong64 _r_config_setulong64_ex
+#define _r_config_setfont _r_config_setfont_ex
+#define _r_config_setstringexpand _r_config_setstringexpand_ex
+#define _r_config_setstring _r_config_setstring_ex
+
+// List additem unified _ex signature
+#define _r_obj_addlistitem _r_obj_addlistitem_ex
+
+// Const-qualifier & signature adapters for functions whose parameter order or types evolved
+FORCEINLINE VOID _r_compat_obj_initializestringref (
+	_Out_ PR_STRINGREF string,
+	_In_ LPCWSTR buffer
+)
+{
+	(_r_obj_initializestringref) (string, (LPWSTR)buffer);
+}
+
+FORCEINLINE ULONG _r_compat_str_gethash (
+	_In_ PCR_STRINGREF string,
+	_In_ BOOLEAN is_ignorecase
+)
+{
+	return (_r_str_gethash2) ((PR_STRINGREF)string, is_ignorecase);
+}
+
+FORCEINLINE ULONG _r_compat_str_gethash2 (
+	_In_ LPCWSTR string,
+	_In_ BOOLEAN is_ignorecase
+)
+{
+	return (_r_str_gethash) ((LPWSTR)string, is_ignorecase);
+}
+
+FORCEINLINE BOOLEAN _r_compat_obj_enumhashtablepointer (
+	_In_ PR_HASHTABLE hashtable,
+	_Out_opt_ PVOID_PTR entry_ptr,
+	_Out_opt_ PULONG hash_code_ptr,
+	_Inout_ PULONG_PTR enum_key
+)
+{
+	ULONG_PTR hash_tmp = 0;
+	BOOLEAN result;
+
+	result = (_r_obj_enumhashtablepointer) (hashtable, entry_ptr, hash_code_ptr ? &hash_tmp : NULL, enum_key);
+
+	if (result && hash_code_ptr)
+		*hash_code_ptr = (ULONG)hash_tmp;
+
+	return result;
+}
+
+FORCEINLINE BOOLEAN _r_compat_obj_enumhashtable (
+	_In_ PR_HASHTABLE hashtable,
+	_Out_opt_ PVOID_PTR entry_ptr,
+	_Out_opt_ PULONG hash_code_ptr,
+	_Inout_ PULONG_PTR enum_key
+)
+{
+	ULONG_PTR hash_tmp = 0;
+	BOOLEAN result;
+
+	result = (_r_obj_enumhashtable) (hashtable, entry_ptr, hash_code_ptr ? &hash_tmp : NULL, enum_key);
+
+	if (result && hash_code_ptr)
+		*hash_code_ptr = (ULONG)hash_tmp;
+
+	return result;
+}
+
+FORCEINLINE PR_STRING _r_compat_format_interval (
+	_In_ LONG64 seconds
+)
+{
+	return (_r_format_interval) (seconds, FALSE);
+}
+
+FORCEINLINE VOID _r_compat_theme_initialize (
+	_In_ HWND hwnd
+)
+{
+	(_r_theme_initialize) (hwnd, _r_theme_isenabled ());
+}
+
+FORCEINLINE VOID _r_compat_edit_setselection (
+	_In_ HWND hwnd,
+	_In_opt_ INT ctrl_id,
+	_In_ INT start,
+	_In_ INT end
+)
+{
+	_r_wnd_sendmessage (hwnd, ctrl_id, EM_SETSEL, (WPARAM)start, (LPARAM)end);
+}
+
+FORCEINLINE INT _r_compat_tab_selectitem (
+	_In_ HWND hwnd,
+	_In_ INT ctrl_id,
+	_In_ INT item_id
+)
+{
+	(_r_tab_selectitem) (hwnd, ctrl_id, item_id);
+	return item_id;
+}
+
+FORCEINLINE BOOLEAN _r_compat_toolbar_setbutton (
+	_In_ HWND hwnd,
+	_In_opt_ INT ctrl_id,
+	_In_ UINT_PTR command_id,
+	_In_opt_ LPCWSTR string,
+	_In_opt_ INT style,
+	_In_opt_ INT state,
+	_In_ INT image
+)
+{
+	return (_r_toolbar_setbutton) (hwnd, ctrl_id, command_id, (LPWSTR)string, style, state, image);
+}
+
+FORCEINLINE VOID _r_compat_menu_setitemtext (
+	_In_ HMENU hmenu,
+	_In_ UINT item_id,
+	_In_ BOOLEAN is_byposition,
+	_In_ LPCWSTR string
+)
+{
+	(_r_menu_setitemtext) (hmenu, item_id, is_byposition, (LPWSTR)string);
+}
+
+FORCEINLINE INT _r_compat_menu_popup (
+	_In_ HMENU hmenu,
+	_In_ HWND hwnd,
+	_In_opt_ PPOINT point,
+	_In_ LPARAM param
+)
+{
+	return (_r_menu_popup) (hmenu, hwnd, point, (param != 0) ? TRUE : FALSE);
+}
+
+FORCEINLINE BOOLEAN _r_compat_wnd_setcontext (
+	_In_ HWND hwnd,
+	_In_ ULONG property_id,
+	_In_ PVOID context
+)
+{
+	(_r_wnd_setcontext) (hwnd, property_id, context);
+	return TRUE;
+}
+
+FORCEINLINE BOOLEAN _r_compat_wnd_removecontext (
+	_In_ HWND hwnd,
+	_In_ ULONG property_id
+)
+{
+	(_r_wnd_removecontext) (hwnd, property_id);
+	return TRUE;
+}
+
+FORCEINLINE BOOLEAN _r_compat_wnd_getwindowrect (
+	_In_ HWND hwnd,
+	_Out_ PR_RECTANGLE rectangle
+)
+{
+	return _r_wnd_getposition (hwnd, rectangle);
+}
+
+FORCEINLINE VOID _r_compat_wnd_adjustrectangletoworkingarea (
+	_In_opt_ HWND hwnd,
+	_Inout_ PR_RECTANGLE rectangle
+)
+{
+	(_r_wnd_adjustrectangletoworkingarea) (rectangle, hwnd);
+}
+
+FORCEINLINE HRESULT _r_compat_imagelist_create (
+	_Out_ HIMAGELIST_PTR out_buffer,
+	_In_ LONG width,
+	_In_ LONG height,
+	_In_ ULONG flags,
+	_In_ LONG initial_count,
+	_In_ LONG grow_count
+)
+{
+	return (_r_imagelist_create) (width, height, flags, initial_count, grow_count, out_buffer);
+}
+
+FORCEINLINE HRESULT _r_compat_imagelist_setsize (
+	_In_ HIMAGELIST himg,
+	_In_ LONG width,
+	_In_ LONG height
+)
+{
+	UNREFERENCED_PARAMETER (height);
+	return (_r_imagelist_setsize) (himg, width);
+}
+
+FORCEINLINE HRESULT _r_compat_imagelist_getsystem (
+	_Out_ HIMAGELIST_PTR out_buffer,
+	_In_ LONG icons_size
+)
+{
+	return (_r_imagelist_getsystem) (icons_size, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_res_loadimage (
+	_Out_ HBITMAP_PTR out_buffer,
+	_In_ PVOID hinst,
+	_In_ LPCWSTR type,
+	_In_ LPCWSTR name,
+	_In_ LPCGUID format,
+	_In_ LONG width,
+	_In_ LONG height
+)
+{
+	return (_r_res_loadimage) (hinst, type, name, format, width, height, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_res_loadresource (
+	_Out_ PR_STORAGE out_buffer,
+	_In_ PVOID hinst,
+	_In_ LPCWSTR type,
+	_In_ LPCWSTR name,
+	_In_opt_ ULONG lang_id
+)
+{
+	return (_r_res_loadresource) (hinst, type, name, lang_id, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_fs_openfile (
+	_Out_ PHANDLE out_buffer,
+	_In_ PR_STRINGREF path,
+	_In_ ACCESS_MASK desired_access,
+	_In_opt_ ULONG share_access,
+	_In_opt_ ULONG open_options,
+	_In_ BOOLEAN is_directory
+)
+{
+	return (_r_fs_openfile) (path, desired_access, share_access, open_options, is_directory, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_fs_createfile (
+	_Out_ PHANDLE out_buffer,
+	_In_ PR_STRINGREF path,
+	_In_ ULONG create_disposition,
+	_In_ ACCESS_MASK desired_access,
+	_In_opt_ ULONG share_access,
+	_In_opt_ ULONG file_attributes,
+	_In_opt_ ULONG create_option,
+	_In_ BOOLEAN is_directory,
+	_In_opt_ PLARGE_INTEGER allocation_size
+)
+{
+	return (_r_fs_createfile) (path, create_disposition, desired_access, share_access, file_attributes, create_option, is_directory, allocation_size, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_fs_getsize (
+	_In_opt_ PR_STRINGREF path,
+	_In_opt_ HANDLE hfile,
+	_Out_ PLONG64 out_size
+)
+{
+	LARGE_INTEGER li = {0};
+	NTSTATUS status;
+
+	status = (_r_fs_getsize) (path, hfile, &li);
+
+	if (NT_SUCCESS (status))
+		*out_size = li.QuadPart;
+
+	return status;
+}
+
+FORCEINLINE NTSTATUS _r_compat_fs_setpos (
+	_In_ HANDLE hfile,
+	_In_ LONG64 new_pos
+)
+{
+	LARGE_INTEGER li;
+	li.QuadPart = new_pos;
+	return (_r_fs_setpos) (hfile, &li);
+}
+
+FORCEINLINE VOID _r_compat_log (
+	_In_ R_LOG_LEVEL log_level,
+	_In_opt_ LPCGUID tray_guid,
+	_In_ LPCWSTR title,
+	_In_opt_ LPCWSTR description,
+	_In_ LONG error_code
+)
+{
+	(_r_log) (log_level, tray_guid, title, error_code, description);
+}
+
+FORCEINLINE NTSTATUS _r_compat_show_errormessage (
+	_In_opt_ HWND hwnd,
+	_In_opt_ LPCWSTR title,
+	_In_opt_ LPCWSTR description,
+	_In_ LONG error_code,
+	_In_ R_ERROR_TYPE type
+)
+{
+	return (_r_show_errormessage) (hwnd, title, error_code, description, type);
+}
+
+FORCEINLINE NTSTATUS _r_compat_reg_openkey (
+	_Out_ PHANDLE out_buffer,
+	_In_opt_ HANDLE hroot,
+	_In_opt_ LPCWSTR path,
+	_In_ ULONG flags,
+	_In_ ACCESS_MASK desired_access
+)
+{
+	return (_r_reg_openkey) (hroot, (LPWSTR)path, flags, desired_access, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_crypt_getfilehash (
+	_Out_ PR_STRING_PTR out_buffer,
+	_In_ LPCWSTR algorithm_id,
+	_In_opt_ PR_STRINGREF path,
+	_In_opt_ HANDLE hfile
+)
+{
+	return (_r_crypt_getfilehash) (algorithm_id, path, hfile, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_str_environmentexpandstring (
+	_Out_ PR_STRING_PTR out_buffer,
+	_In_opt_ PVOID environment,
+	_In_ PR_STRINGREF name
+)
+{
+	return (_r_str_environmentexpandstring) (environment, name, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_str_fromguid (
+	_Out_ PR_STRING_PTR out_buffer,
+	_In_ LPCGUID guid,
+	_In_ BOOLEAN is_uppercase
+)
+{
+	return (_r_str_fromguid) ((LPGUID)guid, is_uppercase, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_compressbuffer (
+	_Out_ PR_BYTE_PTR out_buffer,
+	_In_ USHORT format,
+	_In_ PR_BYTEREF buffer
+)
+{
+	return (_r_sys_compressbuffer) (format, buffer, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_decompressbuffer (
+	_Out_ PR_BYTE_PTR out_buffer,
+	_In_ USHORT format,
+	_In_ PR_BYTEREF buffer
+)
+{
+	return (_r_sys_decompressbuffer) (format, buffer, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_getservicesid (
+	_Out_ PR_BYTE_PTR out_buffer,
+	_In_ LPCWSTR name
+)
+{
+	return (_r_sys_getservicesid) ((LPWSTR)name, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_getusername (
+	_Out_ PR_STRING_PTR out_buffer,
+	_In_ PSID sid,
+	_In_ BOOLEAN is_withdomain
+)
+{
+	return (_r_sys_getusername) (sid, is_withdomain, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_loadlibrary2 (
+	_Out_ PVOID_PTR out_buffer,
+	_In_ LPCWSTR lib_name,
+	_In_opt_ ULONG lib_flags
+)
+{
+	return (_r_sys_loadlibrary2) ((LPWSTR)lib_name, lib_flags, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_loadlibraryasresource (
+	_Out_ PVOID_PTR out_buffer,
+	_In_ PR_STRINGREF lib_name
+)
+{
+	return (_r_sys_loadlibraryasresource) (lib_name, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_openprocess (
+	_Out_ PHANDLE out_buffer,
+	_In_ ULONG process_id,
+	_In_ ACCESS_MASK desired_access
+)
+{
+	return (_r_sys_openprocess) (ULongToHandle (process_id), desired_access, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_queryprocessstring (
+	_Out_ PR_STRING_PTR out_buffer,
+	_In_ HANDLE process_handle,
+	_In_ PROCESSINFOCLASS info_class
+)
+{
+	return (_r_sys_queryprocessstring) (process_handle, info_class, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_querytokeninformation (
+	_Out_ PVOID_PTR token_info,
+	_In_ HANDLE token_handle,
+	_In_ TOKEN_INFORMATION_CLASS token_class
+)
+{
+	return (_r_sys_querytokeninformation) (token_handle, token_class, token_info);
+}
+
+FORCEINLINE PR_STRING _r_compat_sys_querytaginformation (
+	_In_ ULONG pid,
+	_In_ LPCVOID tag
+)
+{
+	return (_r_sys_querytaginformation) (ULongToHandle (pid), tag);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_getprocessimagepathbyid (
+	_Out_ PR_STRING_PTR out_buffer,
+	_In_ ULONG pid,
+	_In_ BOOLEAN is_ntpathtodos
+)
+{
+	return (_r_sys_getprocessimagepathbyid) (ULongToHandle (pid), is_ntpathtodos, out_buffer);
+}
+
+FORCEINLINE BOOLEAN _r_compat_path_geticon (
+	_In_ PR_STRINGREF path,
+	_Out_opt_ HICON_PTR out_hicon,
+	_Out_opt_ PLONG out_icon_id
+)
+{
+	return (_r_path_geticon) (path, out_icon_id, out_hicon);
+}
+
+FORCEINLINE VOID _r_compat_unixtime_to_filetime (
+	_Out_ PFILETIME file_time,
+	_In_ LONG64 unixtime
+)
+{
+	(_r_unixtime_to_filetime) (unixtime, file_time);
+}
+
+FORCEINLINE VOID _r_compat_calc_filetime2largeinteger (
+	_Out_ PLARGE_INTEGER out_buffer,
+	_In_ PFILETIME file_time
+)
+{
+	(_r_calc_filetime2largeinteger) (file_time, out_buffer);
+}
+
+// Redirect macros to the compatibility adapters
+#define _r_obj_initializestringref _r_compat_obj_initializestringref
+#define _r_str_gethash _r_compat_str_gethash
+#define _r_str_gethash2 _r_compat_str_gethash2
+#define _r_obj_enumhashtablepointer _r_compat_obj_enumhashtablepointer
+#define _r_obj_enumhashtable _r_compat_obj_enumhashtable
+#define _r_format_interval _r_compat_format_interval
+#define _r_theme_initialize _r_compat_theme_initialize
+#define _r_edit_setselection _r_compat_edit_setselection
+#define _r_tab_selectitem _r_compat_tab_selectitem
+#define _r_toolbar_setbutton _r_compat_toolbar_setbutton
+#define _r_menu_setitemtext _r_compat_menu_setitemtext
+#define _r_menu_popup _r_compat_menu_popup
+#define _r_wnd_setcontext _r_compat_wnd_setcontext
+#define _r_wnd_removecontext _r_compat_wnd_removecontext
+#define _r_wnd_getwindowrect _r_compat_wnd_getwindowrect
+#define _r_wnd_adjustrectangletoworkingarea _r_compat_wnd_adjustrectangletoworkingarea
+#define _r_imagelist_create _r_compat_imagelist_create
+#define _r_imagelist_setsize _r_compat_imagelist_setsize
+#define _r_imagelist_getsystem _r_compat_imagelist_getsystem
+#define _r_res_loadimage _r_compat_res_loadimage
+#define _r_res_loadresource _r_compat_res_loadresource
+#define _r_fs_openfile _r_compat_fs_openfile
+#define _r_fs_createfile _r_compat_fs_createfile
+#define _r_fs_getsize _r_compat_fs_getsize
+#define _r_fs_setpos _r_compat_fs_setpos
+#define _r_log _r_compat_log
+#define _r_show_errormessage _r_compat_show_errormessage
+#define _r_reg_openkey _r_compat_reg_openkey
+#define _r_crypt_getfilehash _r_compat_crypt_getfilehash
+#define _r_str_environmentexpandstring _r_compat_str_environmentexpandstring
+#define _r_str_fromguid _r_compat_str_fromguid
+#define _r_sys_compressbuffer _r_compat_sys_compressbuffer
+#define _r_sys_decompressbuffer _r_compat_sys_decompressbuffer
+#define _r_sys_getservicesid _r_compat_sys_getservicesid
+#define _r_sys_getusername _r_compat_sys_getusername
+#define _r_sys_loadlibrary2 _r_compat_sys_loadlibrary2
+#define _r_sys_loadlibraryasresource _r_compat_sys_loadlibraryasresource
+#define _r_sys_openprocess _r_compat_sys_openprocess
+#define _r_sys_queryprocessstring _r_compat_sys_queryprocessstring
+#define _r_sys_querytokeninformation _r_compat_sys_querytokeninformation
+#define _r_sys_querytaginformation _r_compat_sys_querytaginformation
+#define _r_sys_getprocessimagepathbyid _r_compat_sys_getprocessimagepathbyid
+#define _r_path_geticon _r_compat_path_geticon
+#define _r_unixtime_to_filetime _r_compat_unixtime_to_filetime
+#define _r_calc_filetime2largeinteger _r_compat_calc_filetime2largeinteger
+
+#define _r_sys_createthread(thread_handle, hprocess, base_address, arglist, environment, thread_name) \
+	(_r_sys_createthread) ((thread_handle), (hprocess), (PUSER_THREAD_START_ROUTINE)(PVOID)(base_address), (arglist), (environment), (thread_name))
+
+// Newly introduced helper functions not present in older routine releases
 FORCEINLINE VOID _r_button_seticon (
 	_In_ HWND hwnd,
 	_In_opt_ INT ctrl_id,
@@ -34,8 +592,8 @@ FORCEINLINE BOOLEAN _r_config_invertboolean (
 	_In_opt_ LPCWSTR section_name
 )
 {
-	BOOLEAN new_val = !_r_config_getboolean (key_name, def_value, section_name);
-	_r_config_setboolean (key_name, new_val, section_name);
+	BOOLEAN new_val = !_r_config_getboolean_ex (key_name, def_value, section_name);
+	_r_config_setboolean_ex (key_name, new_val, section_name);
 	return new_val;
 }
 
@@ -66,7 +624,7 @@ FORCEINLINE NTSTATUS _r_fs_createhardlink (
 	if (CreateHardLinkW (new_file->buffer, existing_file->buffer, NULL))
 		return STATUS_SUCCESS;
 
-	return _r_sys_getlaststatus ();
+	return NtCurrentTeb ()->LastStatusValue;
 }
 
 FORCEINLINE HRESULT _r_imagelist_setimagecount (
@@ -108,7 +666,7 @@ FORCEINLINE LPCWSTR _r_path_getbasename2 (
 )
 {
 	R_STRINGREF sr;
-	_r_obj_initializestringref (&sr, (LPWSTR)path);
+	_r_obj_initializestringref (&sr, path);
 	return _r_path_getbasename (&sr);
 }
 
@@ -234,14 +792,6 @@ FORCEINLINE VOID _r_updown_setacceleration (
 {
 	UDACCEL accel = {0, inc};
 	_r_wnd_sendmessage (hwnd, ctrl_id, UDM_SETACCEL, 1, (LPARAM)&accel);
-}
-
-FORCEINLINE BOOLEAN _r_wnd_getwindowrect (
-	_In_ HWND hwnd,
-	_Out_ LPRECT rect
-)
-{
-	return (GetWindowRect (hwnd, rect) != 0);
 }
 
 FORCEINLINE VOID _r_wnd_topzoder (

@@ -191,7 +191,7 @@ BOOLEAN _app_ts_detect_adapters (
 	ULONG buf_len = 32768;
 	PIP_ADAPTER_ADDRESSES addrs = NULL;
 	ULONG rc;
-	ULONG best_phys_metric = MAXULONG;
+	ULONG best_phys_metric = ULONG_MAX;
 
 	RtlZeroMemory (out_info, sizeof (*out_info));
 
