@@ -1,24 +1,24 @@
 package main
 
-/*
-#include <stdint.h>
-*/
-import "C"
-
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
@@ -30,32 +30,12 @@ var (
 	srvMu        sync.Mutex
 	srv          *tsnet.Server
 	lc           *local.Client
-	watchCancel  context.CancelFunc
-	backendState = "Stopped"
+	backendState = "Starting"
 	authURL      = ""
-	lastErr      = ""
-
-	tcpMu     sync.Mutex
-	tcpConns  = make(map[int64]net.Conn)
-	udpMu     sync.Mutex
-	udpConns  = make(map[int64]net.Conn)
-	nextID    atomic.Int64
-	urlRegexp = regexp.MustCompile(`https://login\.tailscale\.com/[^\s"'<>]+`)
+	urlRegexp    = regexp.MustCompile(`https://login\.tailscale\.com/[^\s"'<>]+`)
+	tokenHex     string
+	tokenRaw     []byte
 )
-
-func copyCString(dst *C.char, capLen C.int, s string) C.int {
-	if dst == nil || capLen <= 0 {
-		return 0
-	}
-	maxLen := int(capLen) - 1
-	if len(s) > maxLen {
-		s = s[:maxLen]
-	}
-	out := unsafe.Slice((*byte)(unsafe.Pointer(dst)), int(capLen))
-	copy(out, s)
-	out[len(s)] = 0
-	return C.int(len(s))
-}
 
 func watchBus(ctx context.Context, client *local.Client) {
 	for ctx.Err() == nil {
@@ -86,33 +66,532 @@ func watchBus(ctx context.Context, client *local.Client) {
 	}
 }
 
-//export tsnet_start
-func tsnet_start(cStateDir *C.char, cHostname *C.char) C.int {
-	stateDir := ""
-	hostname := "simplewall"
-	if cStateDir != nil {
-		stateDir = C.GoString(cStateDir)
+func checkAuth(r *http.Request) bool {
+	got := r.Header.Get("X-Token")
+	return subtle.ConstantTimeCompare([]byte(got), []byte(tokenHex)) == 1
+}
+
+func startControlHTTP() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
 	}
-	if cHostname != nil {
-		h := strings.TrimSpace(C.GoString(cHostname))
-		if h != "" {
-			hostname = h
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/state", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
 		}
+		srvMu.Lock()
+		client := lc
+		stStr := backendState
+		srvMu.Unlock()
+
+		if client != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+			st, err := client.StatusWithoutPeers(ctx)
+			cancel()
+			if err == nil && st != nil && st.BackendState != "" {
+				stStr = st.BackendState
+				srvMu.Lock()
+				backendState = stStr
+				if st.AuthURL != "" {
+					authURL = st.AuthURL
+				}
+				srvMu.Unlock()
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(stStr))
+	})
+
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		srvMu.Lock()
+		client := lc
+		curState := backendState
+		curURL := authURL
+		srvMu.Unlock()
+
+		if client == nil {
+			http.Error(w, "not started", http.StatusServiceUnavailable)
+			return
+		}
+		if curState == "Running" {
+			_, _ = w.Write([]byte("RUNNING"))
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if st, err := client.StatusWithoutPeers(ctx); err == nil && st != nil {
+			if st.BackendState == "Running" {
+				cancel()
+				_, _ = w.Write([]byte("RUNNING"))
+				return
+			}
+			if st.AuthURL != "" {
+				curURL = st.AuthURL
+			}
+		}
+		if curURL == "" {
+			_ = client.StartLoginInteractive(ctx)
+		}
+		cancel()
+
+		deadline := time.Now().Add(12 * time.Second)
+		for time.Now().Before(deadline) {
+			srvMu.Lock()
+			u := authURL
+			stStr := backendState
+			srvMu.Unlock()
+
+			if stStr == "Running" {
+				_, _ = w.Write([]byte("RUNNING"))
+				return
+			}
+			if u != "" {
+				_, _ = w.Write([]byte("URL:" + u))
+				return
+			}
+
+			qctx, qcancel := context.WithTimeout(r.Context(), 1000*time.Millisecond)
+			if st, err := client.StatusWithoutPeers(qctx); err == nil && st != nil {
+				if st.BackendState == "Running" {
+					qcancel()
+					_, _ = w.Write([]byte("RUNNING"))
+					return
+				}
+				if st.AuthURL != "" {
+					qcancel()
+					_, _ = w.Write([]byte("URL:" + st.AuthURL))
+					return
+				}
+			}
+			qcancel()
+			time.Sleep(150 * time.Millisecond)
+		}
+		http.Error(w, "timeout waiting for auth URL", http.StatusGatewayTimeout)
+	})
+
+	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		srvMu.Lock()
+		client := lc
+		srvMu.Unlock()
+		if client == nil {
+			http.Error(w, "not started", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		err := client.Logout(ctx)
+		cancel()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		srvMu.Lock()
+		authURL = ""
+		backendState = "NeedsLogin"
+		srvMu.Unlock()
+		_, _ = w.Write([]byte("OK"))
+	})
+
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		srvMu.Lock()
+		client := lc
+		srvMu.Unlock()
+		if client == nil {
+			http.Error(w, "not started", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		st, err := client.Status(ctx)
+		cancel()
+		if err != nil || st == nil {
+			http.Error(w, "status failed", http.StatusInternalServerError)
+			return
+		}
+		data, err := json.Marshal(st)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("/exit-node", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		srvMu.Lock()
+		client := lc
+		srvMu.Unlock()
+		if client == nil {
+			http.Error(w, "not started", http.StatusServiceUnavailable)
+			return
+		}
+
+		target := strings.TrimSpace(r.URL.Query().Get("ip"))
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+
+		if target == "" {
+			mp := &ipn.MaskedPrefs{
+				Prefs:         ipn.Prefs{ExitNodeID: "", ExitNodeIP: netip.Addr{}},
+				ExitNodeIDSet: true,
+				ExitNodeIPSet: true,
+			}
+			if _, err := client.EditPrefs(ctx, mp); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("OK"))
+			return
+		}
+
+		var matchedID tailcfg.StableNodeID
+		if st, err := client.Status(ctx); err == nil && st != nil {
+			for _, peer := range st.Peer {
+				if peer == nil || !peer.ExitNodeOption {
+					continue
+				}
+				for _, ip := range peer.TailscaleIPs {
+					if ip.String() == target {
+						matchedID = peer.ID
+						break
+					}
+				}
+				if matchedID != "" {
+					break
+				}
+			}
+		}
+
+		var mp *ipn.MaskedPrefs
+		if matchedID != "" {
+			mp = &ipn.MaskedPrefs{
+				Prefs:         ipn.Prefs{ExitNodeID: matchedID, ExitNodeIP: netip.Addr{}},
+				ExitNodeIDSet: true,
+				ExitNodeIPSet: true,
+			}
+		} else {
+			addr, err := netip.ParseAddr(target)
+			if err != nil {
+				http.Error(w, "invalid ip", http.StatusBadRequest)
+				return
+			}
+			mp = &ipn.MaskedPrefs{
+				Prefs:         ipn.Prefs{ExitNodeID: "", ExitNodeIP: addr},
+				ExitNodeIDSet: true,
+				ExitNodeIPSet: true,
+			}
+		}
+
+		if _, err := client.EditPrefs(ctx, mp); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte("OK"))
+	})
+
+	go func() {
+		_ = http.Serve(ln, mux)
+	}()
+
+	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// Binary TCP relay protocol:
+// Client -> Bridge: [16B tokenRaw][1B af (4|6)][16B dstIP][2B dstPort BE] (35 bytes)
+// Bridge -> Client: [1B status (0=OK, 1=FAIL)] followed by raw bidirectional TCP stream
+func handleTCPRelayConn(c net.Conn) {
+	defer c.Close()
+
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
 	}
+
+	var hdr [35]byte
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+
+	if subtle.ConstantTimeCompare(hdr[:16], tokenRaw) != 1 {
+		return
+	}
+
+	af := hdr[16]
+	var dstIP net.IP
+	if af == 4 {
+		dstIP = net.IP(hdr[17:21])
+	} else if af == 6 {
+		dstIP = net.IP(hdr[17:33])
+	} else {
+		_, _ = c.Write([]byte{1})
+		return
+	}
+	dstPort := binary.BigEndian.Uint16(hdr[33:35])
+	dst := net.JoinHostPort(dstIP.String(), strconv.Itoa(int(dstPort)))
 
 	srvMu.Lock()
-	if srv != nil {
-		srvMu.Unlock()
-		return 1
+	s := srv
+	srvMu.Unlock()
+	if s == nil {
+		_, _ = c.Write([]byte{1})
+		return
 	}
 
-	if stateDir != "" {
-		_ = os.MkdirAll(stateDir, 0700)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	up, err := s.Dial(ctx, "tcp", dst)
+	cancel()
+	if err != nil {
+		_, _ = c.Write([]byte{1})
+		return
+	}
+	defer up.Close()
+
+	if _, err := c.Write([]byte{0}); err != nil {
+		return
+	}
+
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(up, c)
+		if cw, ok := up.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(c, up)
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+
+	<-done
+	<-done
+}
+
+func startTCPRelay() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleTCPRelayConn(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// Binary UDP relay protocol:
+// Client -> Bridge: [16B tokenRaw][4B flowID LE][1B af (4|6)][16B dstIP][2B dstPort BE][payload] (39+ bytes)
+// Bridge -> Client: [4B flowID LE][1B af (4|6)][16B dstIP][2B dstPort BE][reply_payload] (23+ bytes)
+type udpFlow struct {
+	flowID     uint32
+	af         byte
+	origDstIP  [16]byte
+	origDstP   uint16
+	conn       net.Conn
+	clientAddr *net.UDPAddr
+	lastSeen   int64
+}
+
+func startUDPRelay() (int, error) {
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		return 0, err
+	}
+
+	var mu sync.Mutex
+	flows := make(map[uint32]*udpFlow)
+
+	// Idle flow reaper
+	go func() {
+		for {
+			time.Sleep(15 * time.Second)
+			now := time.Now().Unix()
+			mu.Lock()
+			for id, f := range flows {
+				if now-f.lastSeen > 90 {
+					_ = f.conn.Close()
+					delete(flows, id)
+				}
+			}
+			mu.Unlock()
+		}
+	}()
+
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, caddr, err := pc.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < 39 {
+				continue
+			}
+			if subtle.ConstantTimeCompare(buf[:16], tokenRaw) != 1 {
+				continue
+			}
+			flowID := binary.LittleEndian.Uint32(buf[16:20])
+			af := buf[20]
+			var origDst [16]byte
+			copy(origDst[:], buf[21:37])
+			dstPort := binary.BigEndian.Uint16(buf[37:39])
+			payload := buf[39:n]
+
+			mu.Lock()
+			f := flows[flowID]
+			if f != nil {
+				f.lastSeen = time.Now().Unix()
+				f.clientAddr = caddr
+			}
+			mu.Unlock()
+
+			if f == nil {
+				var dialIP net.IP
+				if af == 4 {
+					dialIP = net.IP(origDst[:4])
+				} else if af == 6 {
+					dialIP = net.IP(origDst[:16])
+				} else {
+					continue
+				}
+				// Redirect private LAN DNS to 1.1.1.1 through exit node so zero DNS leaks occur
+				if dstPort == 53 && (dialIP.IsPrivate() || dialIP.IsLinkLocalUnicast() || dialIP.IsLoopback()) {
+					if af == 4 {
+						dialIP = net.IPv4(1, 1, 1, 1)
+					} else {
+						dialIP = net.ParseIP("2606:4700:4700::1111")
+					}
+				}
+				dst := net.JoinHostPort(dialIP.String(), strconv.Itoa(int(dstPort)))
+
+				srvMu.Lock()
+				s := srv
+				srvMu.Unlock()
+				if s == nil {
+					continue
+				}
+
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				uconn, err := s.Dial(ctx, "udp", dst)
+				cancel()
+				if err != nil {
+					continue
+				}
+
+				nf := &udpFlow{
+					flowID:     flowID,
+					af:         af,
+					origDstIP:  origDst,
+					origDstP:   dstPort,
+					conn:       uconn,
+					clientAddr: caddr,
+					lastSeen:   time.Now().Unix(),
+				}
+
+				mu.Lock()
+				if old := flows[flowID]; old != nil {
+					_ = old.conn.Close()
+				}
+				flows[flowID] = nf
+				mu.Unlock()
+				f = nf
+
+				go func(fl *udpFlow) {
+					rbuf := make([]byte, 65535)
+					for {
+						_ = fl.conn.SetReadDeadline(time.Now().Add(95 * time.Second))
+						rn, err := fl.conn.Read(rbuf[23:])
+						if err != nil {
+							var ne net.Error
+							if errors.As(err, &ne) && ne.Timeout() {
+								mu.Lock()
+								idle := time.Now().Unix() - fl.lastSeen
+								mu.Unlock()
+								if idle <= 90 {
+									continue
+								}
+							}
+							break
+						}
+						if rn <= 0 {
+							continue
+						}
+						binary.LittleEndian.PutUint32(rbuf[0:4], fl.flowID)
+						rbuf[4] = fl.af
+						copy(rbuf[5:21], fl.origDstIP[:])
+						binary.BigEndian.PutUint16(rbuf[21:23], fl.origDstP)
+
+						mu.Lock()
+						fl.lastSeen = time.Now().Unix()
+						destClient := fl.clientAddr
+						mu.Unlock()
+
+						_, _ = pc.WriteToUDP(rbuf[:23+rn], destClient)
+					}
+					mu.Lock()
+					if flows[fl.flowID] == fl {
+						delete(flows, fl.flowID)
+					}
+					mu.Unlock()
+					_ = fl.conn.Close()
+				}(nf)
+			}
+
+			_, _ = f.conn.Write(payload)
+		}
+	}()
+
+	return pc.LocalAddr().(*net.UDPAddr).Port, nil
+}
+
+func main() {
+	dirFlag := flag.String("dir", "", "tsnet state directory")
+	hostFlag := flag.String("host", "simplewall", "tsnet hostname")
+	tokFlag := flag.String("token", "", "32-char hex auth token")
+	flag.Parse()
+
+	tokenHex = strings.TrimSpace(*tokFlag)
+	var err error
+	tokenRaw, err = hex.DecodeString(tokenHex)
+	if err != nil || len(tokenRaw) != 16 {
+		os.Exit(2)
+	}
+
+	if *dirFlag != "" {
+		_ = os.MkdirAll(*dirFlag, 0700)
 	}
 
 	s := &tsnet.Server{
-		Hostname: hostname,
-		Dir:      stateDir,
+		Hostname: *hostFlag,
+		Dir:      *dirFlag,
 		Logf:     func(format string, args ...any) {},
 		UserLogf: func(format string, args ...any) {
 			msg := strings.TrimSpace(format)
@@ -134,482 +613,41 @@ func tsnet_start(cStateDir *C.char, cHostname *C.char) C.int {
 	}
 
 	if err := s.Start(); err != nil {
-		lastErr = err.Error()
-		srvMu.Unlock()
-		return 0
+		os.Exit(3)
 	}
-
 	client, err := s.LocalClient()
 	if err != nil {
-		lastErr = err.Error()
 		_ = s.Close()
-		srvMu.Unlock()
-		return 0
+		os.Exit(4)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	srvMu.Lock()
 	srv = s
 	lc = client
-	watchCancel = cancel
-	backendState = "Starting"
-	authURL = ""
-	lastErr = ""
 	srvMu.Unlock()
 
-	go watchBus(ctx, client)
-	return 1
-}
-
-//export tsnet_stop
-func tsnet_stop() {
-	srvMu.Lock()
-	cancel := watchCancel
-	s := srv
-	watchCancel = nil
-	srv = nil
-	lc = nil
-	backendState = "Stopped"
-	authURL = ""
-	srvMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-
-	tcpMu.Lock()
-	for id, c := range tcpConns {
-		_ = c.Close()
-		delete(tcpConns, id)
-	}
-	tcpMu.Unlock()
-
-	udpMu.Lock()
-	for id, c := range udpConns {
-		_ = c.Close()
-		delete(udpConns, id)
-	}
-	udpMu.Unlock()
-
-	if s != nil {
-		_ = s.Close()
-	}
-}
-
-//export tsnet_get_state
-func tsnet_get_state(outState *C.char, capLen C.int) C.int {
-	srvMu.Lock()
-	client := lc
-	stStr := backendState
-	srvMu.Unlock()
-
-	if client != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		st, err := client.StatusWithoutPeers(ctx)
-		cancel()
-		if err == nil && st != nil && st.BackendState != "" {
-			stStr = st.BackendState
-			srvMu.Lock()
-			backendState = stStr
-			if st.AuthURL != "" {
-				authURL = st.AuthURL
-			}
-			srvMu.Unlock()
-		}
-	}
-
-	copyCString(outState, capLen, stStr)
-	if stStr == "Running" {
-		return 1
-	}
-	return 0
-}
-
-//export tsnet_start_login
-func tsnet_start_login(outURL *C.char, urlCap C.int, waitMs C.int) C.int {
-	srvMu.Lock()
-	client := lc
-	curState := backendState
-	curURL := authURL
-	srvMu.Unlock()
-
-	if client == nil {
-		return 0
-	}
-	if curState == "Running" {
-		return 2
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if st, err := client.StatusWithoutPeers(ctx); err == nil && st != nil {
-		if st.BackendState == "Running" {
-			cancel()
-			return 2
-		}
-		if st.AuthURL != "" {
-			curURL = st.AuthURL
-		}
-	}
-	if curURL == "" {
-		_ = client.StartLoginInteractive(ctx)
-	}
-	cancel()
-
-	if waitMs <= 0 {
-		waitMs = 8000
-	}
-	deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
-
-	for time.Now().Before(deadline) {
-		srvMu.Lock()
-		u := authURL
-		stStr := backendState
-		srvMu.Unlock()
-
-		if stStr == "Running" {
-			return 2
-		}
-		if u != "" {
-			copyCString(outURL, urlCap, u)
-			return 1
-		}
-
-		qctx, qcancel := context.WithTimeout(context.Background(), 1000*time.Millisecond)
-		if st, err := client.StatusWithoutPeers(qctx); err == nil && st != nil {
-			if st.BackendState == "Running" {
-				qcancel()
-				return 2
-			}
-			if st.AuthURL != "" {
-				qcancel()
-				copyCString(outURL, urlCap, st.AuthURL)
-				return 1
-			}
-		}
-		qcancel()
-		time.Sleep(150 * time.Millisecond)
-	}
-	return 0
-}
-
-//export tsnet_logout
-func tsnet_logout() C.int {
-	srvMu.Lock()
-	client := lc
-	srvMu.Unlock()
-
-	if client == nil {
-		return 0
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := client.Logout(ctx)
-	cancel()
-	if err != nil {
-		return 0
-	}
-
-	srvMu.Lock()
-	authURL = ""
-	backendState = "NeedsLogin"
-	srvMu.Unlock()
-	return 1
-}
-
-//export tsnet_get_status_json
-func tsnet_get_status_json(outBuf *C.char, capLen C.int) C.int {
-	srvMu.Lock()
-	client := lc
-	srvMu.Unlock()
-
-	if client == nil || outBuf == nil || capLen <= 1 {
-		return -1
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	st, err := client.Status(ctx)
-	cancel()
-	if err != nil || st == nil {
-		return -1
-	}
-
-	data, err := json.Marshal(st)
-	if err != nil {
-		return -1
-	}
-	if len(data) >= int(capLen) {
-		return -1
-	}
-
-	out := unsafe.Slice((*byte)(unsafe.Pointer(outBuf)), int(capLen))
-	copy(out, data)
-	out[len(data)] = 0
-	return C.int(len(data))
-}
-
-//export tsnet_set_exit_node
-func tsnet_set_exit_node(cIP *C.char) C.int {
-	srvMu.Lock()
-	client := lc
-	srvMu.Unlock()
-
-	if client == nil {
-		return 0
-	}
-
-	target := ""
-	if cIP != nil {
-		target = strings.TrimSpace(C.GoString(cIP))
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go watchBus(ctx, client)
 
-	if target == "" {
-		mp := &ipn.MaskedPrefs{
-			Prefs: ipn.Prefs{
-				ExitNodeID: "",
-				ExitNodeIP: netip.Addr{},
-			},
-			ExitNodeIDSet: true,
-			ExitNodeIPSet: true,
-		}
-		_, err := client.EditPrefs(ctx, mp)
-		if err != nil {
-			return 0
-		}
-		return 1
-	}
-
-	var matchedID tailcfg.StableNodeID
-	if st, err := client.Status(ctx); err == nil && st != nil {
-		for _, peer := range st.Peer {
-			if peer == nil || !peer.ExitNodeOption {
-				continue
-			}
-			for _, ip := range peer.TailscaleIPs {
-				if ip.String() == target {
-					matchedID = peer.ID
-					break
-				}
-			}
-			if matchedID != "" {
-				break
-			}
-		}
-	}
-
-	if matchedID != "" {
-		mp := &ipn.MaskedPrefs{
-			Prefs: ipn.Prefs{
-				ExitNodeID: matchedID,
-				ExitNodeIP: netip.Addr{},
-			},
-			ExitNodeIDSet: true,
-			ExitNodeIPSet: true,
-		}
-		_, err := client.EditPrefs(ctx, mp)
-		if err != nil {
-			return 0
-		}
-		return 1
-	}
-
-	addr, err := netip.ParseAddr(target)
+	ctrlPort, err := startControlHTTP()
 	if err != nil {
-		return 0
+		os.Exit(5)
 	}
-	mp := &ipn.MaskedPrefs{
-		Prefs: ipn.Prefs{
-			ExitNodeID: "",
-			ExitNodeIP: addr,
-		},
-		ExitNodeIDSet: true,
-		ExitNodeIPSet: true,
-	}
-	_, err = client.EditPrefs(ctx, mp)
+	tcpPort, err := startTCPRelay()
 	if err != nil {
-		return 0
+		os.Exit(6)
 	}
-	return 1
-}
-
-//export tsnet_tcp_dial
-func tsnet_tcp_dial(cDstIP *C.char, dstPort C.uint16_t, timeoutMs C.int) C.int64_t {
-	srvMu.Lock()
-	s := srv
-	srvMu.Unlock()
-
-	if s == nil || cDstIP == nil {
-		return 0
-	}
-	if timeoutMs <= 0 {
-		timeoutMs = 15000
-	}
-
-	dst := net.JoinHostPort(C.GoString(cDstIP), strconv.Itoa(int(dstPort)))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-	conn, err := s.Dial(ctx, "tcp", dst)
-	cancel()
+	udpPort, err := startUDPRelay()
 	if err != nil {
-		return 0
+		os.Exit(7)
 	}
 
-	id := nextID.Add(1)
-	tcpMu.Lock()
-	tcpConns[id] = conn
-	tcpMu.Unlock()
-	return C.int64_t(id)
+	// Signal ready ports to parent simplewall.exe
+	fmt.Printf("{\"ctrl\":%d,\"tcp\":%d,\"udp\":%d}\n", ctrlPort, tcpPort, udpPort)
+	_ = os.Stdout.Sync()
+
+	// Stay alive until parent closes stdin or terminates via Job Object
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	_ = s.Close()
 }
-
-//export tsnet_tcp_read
-func tsnet_tcp_read(connID C.int64_t, buf unsafe.Pointer, bufLen C.int) C.int {
-	if buf == nil || bufLen <= 0 {
-		return -1
-	}
-	tcpMu.Lock()
-	conn := tcpConns[int64(connID)]
-	tcpMu.Unlock()
-	if conn == nil {
-		return -1
-	}
-
-	dst := unsafe.Slice((*byte)(buf), int(bufLen))
-	n, err := conn.Read(dst)
-	if n > 0 {
-		return C.int(n)
-	}
-	if err != nil {
-		return 0
-	}
-	return 0
-}
-
-//export tsnet_tcp_write
-func tsnet_tcp_write(connID C.int64_t, buf unsafe.Pointer, bufLen C.int) C.int {
-	if buf == nil || bufLen <= 0 {
-		return -1
-	}
-	tcpMu.Lock()
-	conn := tcpConns[int64(connID)]
-	tcpMu.Unlock()
-	if conn == nil {
-		return -1
-	}
-
-	src := unsafe.Slice((*byte)(buf), int(bufLen))
-	total := 0
-	for total < len(src) {
-		n, err := conn.Write(src[total:])
-		if n > 0 {
-			total += n
-		}
-		if err != nil {
-			return -1
-		}
-	}
-	return C.int(total)
-}
-
-//export tsnet_tcp_close
-func tsnet_tcp_close(connID C.int64_t) {
-	tcpMu.Lock()
-	conn := tcpConns[int64(connID)]
-	delete(tcpConns, int64(connID))
-	tcpMu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-}
-
-//export tsnet_udp_dial
-func tsnet_udp_dial(cDstIP *C.char, dstPort C.uint16_t, timeoutMs C.int) C.int64_t {
-	srvMu.Lock()
-	s := srv
-	srvMu.Unlock()
-
-	if s == nil || cDstIP == nil {
-		return 0
-	}
-	if timeoutMs <= 0 {
-		timeoutMs = 5000
-	}
-
-	dst := net.JoinHostPort(C.GoString(cDstIP), strconv.Itoa(int(dstPort)))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-	conn, err := s.Dial(ctx, "udp", dst)
-	cancel()
-	if err != nil {
-		return 0
-	}
-
-	id := nextID.Add(1)
-	udpMu.Lock()
-	udpConns[id] = conn
-	udpMu.Unlock()
-	return C.int64_t(id)
-}
-
-//export tsnet_udp_write
-func tsnet_udp_write(udpID C.int64_t, buf unsafe.Pointer, bufLen C.int) C.int {
-	if buf == nil || bufLen < 0 {
-		return -1
-	}
-	udpMu.Lock()
-	conn := udpConns[int64(udpID)]
-	udpMu.Unlock()
-	if conn == nil {
-		return -1
-	}
-
-	src := unsafe.Slice((*byte)(buf), int(bufLen))
-	n, err := conn.Write(src)
-	if err != nil {
-		return -1
-	}
-	return C.int(n)
-}
-
-//export tsnet_udp_read
-func tsnet_udp_read(udpID C.int64_t, buf unsafe.Pointer, bufCap C.int, timeoutMs C.int) C.int {
-	if buf == nil || bufCap <= 0 {
-		return -1
-	}
-	udpMu.Lock()
-	conn := udpConns[int64(udpID)]
-	udpMu.Unlock()
-	if conn == nil {
-		return -1
-	}
-
-	if timeoutMs <= 0 {
-		timeoutMs = 500
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(time.Duration(timeoutMs) * time.Millisecond))
-
-	dst := unsafe.Slice((*byte)(buf), int(bufCap))
-	n, err := conn.Read(dst)
-	if n > 0 {
-		return C.int(n)
-	}
-	if err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			return 0
-		}
-		return -1
-	}
-	return 0
-}
-
-//export tsnet_udp_close
-func tsnet_udp_close(udpID C.int64_t) {
-	udpMu.Lock()
-	conn := udpConns[int64(udpID)]
-	delete(udpConns, int64(udpID))
-	udpMu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-}
-
-func main() {}

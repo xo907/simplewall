@@ -3815,6 +3815,9 @@ INT APIENTRY wWinMain (
 {
 	HWND hwnd;
 
+	// Pre-load WinDivert.dll before _r_app_initialize activates MicrosoftSignedOnly mitigation
+	_app_wg_preload_windivert ();
+
 	if (!_r_app_initialize (&_app_parseargs))
 		return ERROR_APP_INIT_FAILURE;
 

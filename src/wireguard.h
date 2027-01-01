@@ -106,7 +106,8 @@ typedef struct _ITEM_WG_TUNNEL
 	BOOLEAN ts_is_online;
 } ITEM_WG_TUNNEL, *PITEM_WG_TUNNEL;
 
-// Lifecycle
+// Lifecycle (preload MUST be called in wWinMain before _r_app_initialize enables MicrosoftSignedOnly)
+VOID _app_wg_preload_windivert ();
 VOID _app_wg_initialize ();
 
 VOID _app_wg_uninitialize ();

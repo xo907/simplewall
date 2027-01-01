@@ -1,6 +1,6 @@
 // simplewall
 // Copyright (c) 2016-2026 Henry++
-// Embedded userspace Tailscale client via tsnet_bridge.dll (zero OS routes / zero system Tailscale interference)
+// Embedded userspace Tailscale client via tsnet_bridge.exe (zero OS routes / zero system Tailscale interference)
 
 #pragma once
 
@@ -23,11 +23,19 @@ typedef struct _TS_ADAPTER_INFO
 	BOOLEAN has_phys_adapter;
 } TS_ADAPTER_INFO, *PTS_ADAPTER_INFO;
 
-// Lifecycle & authentication for embedded tsnet_bridge.dll
+// Lifecycle & authentication for embedded tsnet_bridge.exe
 BOOLEAN _app_ts_ensure_started ();
 VOID _app_ts_shutdown ();
 BOOLEAN _app_ts_is_available ();
 BOOLEAN _app_ts_is_logged_in ();
+ULONG _app_ts_get_bridge_pid ();
+
+// Retrieve localhost TCP/UDP relay ports and 16-byte auth token for tsnet_bridge.exe
+BOOLEAN _app_ts_get_relay_endpoints (
+	_Out_ uint16_t *out_tcp_port,
+	_Out_ uint16_t *out_udp_port,
+	_Out_writes_bytes_(16) uint8_t out_token[16]
+);
 
 VOID _app_ts_login_async (
 	_In_opt_ HWND hwnd
@@ -67,59 +75,13 @@ BOOLEAN _app_ts_refresh_sync (
 	_In_opt_ HWND hwnd
 );
 
-// Check if an app hash / path is a Tailscale binary (never tunneled or kill-switched)
+// Check if an app hash / path is a Tailscale binary or tsnet_bridge.exe (never tunneled or kill-switched)
 BOOLEAN _app_ts_is_tailscale_app (
 	_In_ ULONG app_hash
 );
 
-// Add WFP allow filters for simplewall's embedded tsnet engine & local relay
+// Add WFP allow filters for simplewall.exe & tsnet_bridge.exe
 VOID _app_ts_createwfpfilters (
 	_In_ HANDLE engine_handle,
 	_Inout_ PR_ARRAY guids
-);
-
-// Embedded tsnet userspace TCP/UDP transport wrappers
-int64_t _app_ts_tcp_dial (
-	_In_ const char *dst_ip,
-	_In_ uint16_t dst_port,
-	_In_ int timeout_ms
-);
-
-int _app_ts_tcp_read (
-	_In_ int64_t conn_id,
-	_Out_ void *buf,
-	_In_ int buf_len
-);
-
-int _app_ts_tcp_write (
-	_In_ int64_t conn_id,
-	_In_ const void *buf,
-	_In_ int buf_len
-);
-
-VOID _app_ts_tcp_close (
-	_In_ int64_t conn_id
-);
-
-int64_t _app_ts_udp_dial (
-	_In_ const char *dst_ip,
-	_In_ uint16_t dst_port,
-	_In_ int timeout_ms
-);
-
-int _app_ts_udp_write (
-	_In_ int64_t udp_id,
-	_In_ const void *buf,
-	_In_ int buf_len
-);
-
-int _app_ts_udp_read (
-	_In_ int64_t udp_id,
-	_Out_ void *buf,
-	_In_ int buf_cap,
-	_In_ int timeout_ms
-);
-
-VOID _app_ts_udp_close (
-	_In_ int64_t udp_id
 );
