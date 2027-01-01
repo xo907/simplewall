@@ -202,7 +202,12 @@ FORCEINLINE INT _r_compat_menu_popup (
 	_In_ LPARAM param
 )
 {
-	return (_r_menu_popup) (hmenu, hwnd, point, (param != 0) ? TRUE : FALSE);
+	INT command_id = (_r_menu_popup) (hmenu, hwnd, point, FALSE);
+
+	if (command_id)
+		_r_ctrl_sendcommand (hwnd, command_id, param);
+
+	return command_id;
 }
 
 FORCEINLINE BOOLEAN _r_compat_wnd_setcontext (
@@ -669,6 +674,31 @@ FORCEINLINE NTSTATUS _r_compat_sys_createprocess (
 	return status;
 }
 
+FORCEINLINE NTSTATUS _r_compat_str_fromsid (
+	_Out_ PR_STRING_PTR out_buffer,
+	_In_ PSID sid
+)
+{
+	return (_r_str_fromsid) (sid, out_buffer);
+}
+
+FORCEINLINE BOOLEAN _r_compat_res_queryversion (
+	_Out_ PVOID_PTR out_buffer,
+	_In_ LPCVOID ver_block
+)
+{
+	return (_r_res_queryversion) (ver_block, out_buffer);
+}
+
+FORCEINLINE NTSTATUS _r_compat_fs_setattributes (
+	_In_opt_ PR_STRINGREF path,
+	_In_opt_ HANDLE hfile,
+	_In_ ULONG attributes
+)
+{
+	return (_r_fs_setattributes) (hfile, path, attributes);
+}
+
 // Redirect macros to the compatibility adapters
 #define _r_obj_initializestringref _r_compat_obj_initializestringref
 #define _r_str_gethash _r_compat_str_gethash
@@ -727,6 +757,9 @@ FORCEINLINE NTSTATUS _r_compat_sys_createprocess (
 #define _r_update_addcomponent _r_compat_update_addcomponent
 #define _r_path_makebackup _r_compat_path_makebackup
 #define _r_sys_createprocess _r_compat_sys_createprocess
+#define _r_str_fromsid _r_compat_str_fromsid
+#define _r_res_queryversion _r_compat_res_queryversion
+#define _r_fs_setattributes _r_compat_fs_setattributes
 
 #define _r_sys_createthread(thread_handle, hprocess, base_address, arglist, environment, thread_name) \
 	(_r_sys_createthread) ((thread_handle), (hprocess), (PUSER_THREAD_START_ROUTINE)(PVOID)(base_address), (arglist), (environment), (thread_name))
