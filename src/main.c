@@ -1758,9 +1758,9 @@ VOID _app_tabs_init (
 
 			if (tab_context->listview_id >= IDC_APPS_PROFILE && tab_context->listview_id <= IDC_APPS_UWP)
 			{
-				_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -65, LVCFMT_LEFT);
-				_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -15, LVCFMT_RIGHT);
-				_r_listview_addcolumn (hwnd, tab_context->listview_id, 2, L"", -20, LVCFMT_LEFT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -56, LVCFMT_LEFT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -22, LVCFMT_RIGHT);
+				_r_listview_addcolumn (hwnd, tab_context->listview_id, 2, L"", -22, LVCFMT_LEFT);
 			}
 			else if (tab_context->listview_id == IDC_RULES_CUSTOM)
 			{
@@ -1826,14 +1826,14 @@ VOID _app_tabs_init (
 		{
 			_r_listview_setstyle (hwnd, tab_context->listview_id, style | LVS_EX_CHECKBOXES, TRUE);
 
-			_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -20, LVCFMT_LEFT);
-			_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -14, LVCFMT_LEFT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 0, L"", -24, LVCFMT_LEFT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 1, L"", -15, LVCFMT_LEFT);
 			_r_listview_addcolumn (hwnd, tab_context->listview_id, 2, L"", -18, LVCFMT_LEFT);
 			_r_listview_addcolumn (hwnd, tab_context->listview_id, 3, L"", -14, LVCFMT_LEFT);
 			_r_listview_addcolumn (hwnd, tab_context->listview_id, 4, L"", -10, LVCFMT_RIGHT);
-			_r_listview_addcolumn (hwnd, tab_context->listview_id, 5, L"", -8, LVCFMT_RIGHT);
-			_r_listview_addcolumn (hwnd, tab_context->listview_id, 6, L"", -8, LVCFMT_RIGHT);
-			_r_listview_addcolumn (hwnd, tab_context->listview_id, 7, L"", -8, LVCFMT_RIGHT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 5, L"", -6, LVCFMT_RIGHT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 6, L"", -6, LVCFMT_RIGHT);
+			_r_listview_addcolumn (hwnd, tab_context->listview_id, 7, L"", -7, LVCFMT_RIGHT);
 
 			_r_listview_addgroup (hwnd, tab_context->listview_id, 0, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
 			_r_listview_addgroup (hwnd, tab_context->listview_id, 1, L"", 0, LVGS_COLLAPSIBLE, LVGS_COLLAPSIBLE);
@@ -2865,7 +2865,19 @@ INT_PTR CALLBACK DlgProc (
 			}
 			else if (notify_code == 0)
 			{
-				if (ctrl_id >= IDX_LANGUAGE && ctrl_id <= IDX_LANGUAGE + (INT)(INT_PTR)_r_locale_getcount () + 1)
+				if (ctrl_id >= IDX_WG_TUNNEL && ctrl_id < (IDX_WG_TUNNEL + WG_TUNNELS_MAX))
+				{
+					_app_wg_command_apptunnel (hwnd, ctrl_id);
+
+					return 0;
+				}
+				else if (ctrl_id >= IDX_WG_RULE_TUNNEL && ctrl_id < (IDX_WG_RULE_TUNNEL + WG_TUNNELS_MAX))
+				{
+					_app_wg_command_ruletunnel (hwnd, ctrl_id);
+
+					return 0;
+				}
+				else if (ctrl_id >= IDX_LANGUAGE && ctrl_id <= IDX_LANGUAGE + (INT)(INT_PTR)_r_locale_getcount () + 1)
 				{
 					HMENU hmenu, hsubmenu;
 
@@ -2896,18 +2908,6 @@ INT_PTR CALLBACK DlgProc (
 				else if (ctrl_id >= IDX_AUTORULES && ctrl_id < (IDX_AUTORULES + AUTORULES_MAX))
 				{
 					_app_autorules_removefrommenu (hwnd, ctrl_id);
-
-					return 0;
-				}
-				else if (ctrl_id >= IDX_WG_TUNNEL && ctrl_id < (IDX_WG_TUNNEL + WG_TUNNELS_MAX))
-				{
-					_app_wg_command_apptunnel (hwnd, ctrl_id);
-
-					return 0;
-				}
-				else if (ctrl_id >= IDX_WG_RULE_TUNNEL && ctrl_id < (IDX_WG_RULE_TUNNEL + WG_TUNNELS_MAX))
-				{
-					_app_wg_command_ruletunnel (hwnd, ctrl_id);
 
 					return 0;
 				}

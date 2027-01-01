@@ -960,8 +960,8 @@ VOID _app_toolbar_resize (
 	// the menu bar is text-only; clear the default bitmap size, which the toolbar height at the creation dpi (e.g. 144 -> 96 dpi).
 	//_r_toolbar_setbitmapsize (config.htoolbar, 0, 0, 0);
 
-	// rescale the item padding for the current DPI (no vertical padding; the button height is set from the font height below).
-	_r_toolbar_setpadding (config.htoolbar, 0, _r_calc_multipledivide (20, _r_dc_getwindowdpi (config.htoolbar), USER_DEFAULT_SCREEN_DPI), 0);
+	// rescale the item padding for the current DPI (compact padding for icon+text buttons).
+	_r_toolbar_setpadding (config.htoolbar, 0, _r_calc_multipledivide (10, _r_dc_getwindowdpi (config.htoolbar), USER_DEFAULT_SCREEN_DPI), 0);
 	_r_toolbar_setbuttonsize (config.htoolbar, 0, 0, 0);
 
 	for (ULONG i = 0; i < _r_rebar_getcount (config.hrebar, 0); i++)

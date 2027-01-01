@@ -3484,8 +3484,12 @@ static PR_STRING _app_wg_format_mode_display (
 
 			if (ptr_tunnel->is_enabled && ptr_tunnel->is_running)
 				str = _r_obj_reference (ptr_tunnel->name);
+			else if (_InterlockedCompareExchange (&ptr_tunnel->state, 0, 0) == WG_STATE_ERROR)
+				str = _r_format_string (L"%s (error)", ptr_tunnel->name->buffer);
+			else if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE && ptr_tunnel->ts_is_online)
+				str = _r_format_string (L"%s (standby)", ptr_tunnel->name->buffer);
 			else
-				str = _r_format_string (L"%s (%s)", ptr_tunnel->name->buffer, _r_locale_getstring (IDS_WG_STATE_DISABLED));
+				str = _r_format_string (L"%s (off)", ptr_tunnel->name->buffer);
 
 			_r_obj_dereference (ptr_tunnel);
 			return str;

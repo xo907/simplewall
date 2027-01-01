@@ -1184,6 +1184,28 @@ LONG_PTR _app_message_custdraw (
 					break;
 				}
 
+				case IDC_WIREGUARD:
+				{
+					PITEM_WG_TUNNEL ptr_tunnel;
+					ULONG tunnel_hash = (ULONG)_app_listview_getcontextcode (lpnmlv->nmcd.lItemlParam);
+
+					ptr_tunnel = _app_wg_gettunnelbyhash (tunnel_hash);
+
+					if (ptr_tunnel)
+					{
+						ENUM_WG_TUNNEL_STATE st = (ENUM_WG_TUNNEL_STATE)_InterlockedCompareExchange (&ptr_tunnel->state, 0, 0);
+
+						if (st == WG_STATE_ERROR)
+							new_clr = RGB (255, 190, 190);
+						else if (ptr_tunnel->is_enabled && st == WG_STATE_CONNECTED)
+							new_clr = RGB (195, 245, 205);
+
+						_r_obj_dereference (ptr_tunnel);
+					}
+
+					break;
+				}
+
 				case IDC_COLORS:
 				{
 					ptr_clr = (PITEM_COLOR)lpnmlv->nmcd.lItemlParam;
@@ -1201,7 +1223,21 @@ LONG_PTR _app_message_custdraw (
 
 			if (new_clr)
 			{
-				lpnmlv->clrText = _r_dc_getcolorbrightness (new_clr);
+				if (_r_theme_isenabled () && listview_id != IDC_COLORS)
+				{
+					// Blend pastel light-mode highlight colors into subtle dark-mode tints
+					BYTE r = (BYTE)((GetRValue (new_clr) * 26 + 30 * 74) / 100);
+					BYTE g = (BYTE)((GetGValue (new_clr) * 26 + 30 * 74) / 100);
+					BYTE b = (BYTE)((GetBValue (new_clr) * 26 + 30 * 74) / 100);
+
+					new_clr = RGB (r, g, b);
+					lpnmlv->clrText = RGB (235, 235, 235);
+				}
+				else
+				{
+					lpnmlv->clrText = _r_dc_getcolorbrightness (new_clr);
+				}
+
 				lpnmlv->clrTextBk = new_clr;
 
 				_r_dc_fillrect (lpnmlv->nmcd.hdc, &lpnmlv->nmcd.rc, new_clr);

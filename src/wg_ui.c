@@ -214,6 +214,14 @@ VOID _app_wg_displayinfo_callback (
 						_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, _app_wg_getstatestring (state));
 					}
 				}
+				else if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE && !ptr_tunnel->is_enabled)
+				{
+					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, ptr_tunnel->ts_is_online ? L"Ready (Online)" : L"Offline");
+				}
+				else if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE && ptr_tunnel->is_enabled && state == WG_STATE_CONNECTED)
+				{
+					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, L"Active");
+				}
 				else
 				{
 					_r_str_copy (lpnmlv->item.pszText, lpnmlv->item.cchTextMax, _app_wg_getstatestring (state));
@@ -432,10 +440,22 @@ VOID _app_wg_generatemenu (
 			if (!ptr_tunnel)
 				continue;
 
-			if (ptr_tunnel->is_enabled)
-				_r_str_copy (buf, RTL_NUMBER_OF (buf), ptr_tunnel->name->buffer);
+			if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE)
+			{
+				if (ptr_tunnel->is_enabled)
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Active]", ptr_tunnel->name->buffer);
+				else if (ptr_tunnel->ts_is_online)
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Online]", ptr_tunnel->name->buffer);
+				else
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Offline]", ptr_tunnel->name->buffer);
+			}
 			else
-				_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s (%s)", ptr_tunnel->name->buffer, _r_locale_getstring (IDS_WG_STATE_DISABLED));
+			{
+				if (ptr_tunnel->is_enabled)
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Connected]", ptr_tunnel->name->buffer);
+				else
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Off]", ptr_tunnel->name->buffer);
+			}
 
 			_r_menu_additem_ex (
 				hsubmenu,
@@ -491,10 +511,22 @@ VOID _app_wg_generaterulemenu (
 			if (!ptr_tunnel)
 				continue;
 
-			if (ptr_tunnel->is_enabled)
-				_r_str_copy (buf, RTL_NUMBER_OF (buf), ptr_tunnel->name->buffer);
+			if (ptr_tunnel->kind == TUNNEL_KIND_TAILSCALE)
+			{
+				if (ptr_tunnel->is_enabled)
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Active]", ptr_tunnel->name->buffer);
+				else if (ptr_tunnel->ts_is_online)
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Online]", ptr_tunnel->name->buffer);
+				else
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Offline]", ptr_tunnel->name->buffer);
+			}
 			else
-				_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s (%s)", ptr_tunnel->name->buffer, _r_locale_getstring (IDS_WG_STATE_DISABLED));
+			{
+				if (ptr_tunnel->is_enabled)
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Connected]", ptr_tunnel->name->buffer);
+				else
+					_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s  [Off]", ptr_tunnel->name->buffer);
+			}
 
 			_r_menu_additem_ex (
 				hsubmenu,
@@ -545,6 +577,9 @@ VOID _app_wg_command_ruletunnel (
 		if (!ptr_tunnel)
 			return;
 
+		if (!ptr_tunnel->is_enabled)
+			_app_wg_settunnelenabled (hwnd, ptr_tunnel, TRUE);
+
 		new_mode = WG_APP_MODE_TUNNEL;
 		new_tunnel_hash = ptr_tunnel->tunnel_hash;
 		_r_obj_dereference (ptr_tunnel);
@@ -570,6 +605,7 @@ VOID _app_wg_command_ruletunnel (
 	if (is_changed)
 	{
 		_app_listview_updateby_id (hwnd, tab_context->listview_id, PR_UPDATE_FORCE);
+		_r_listview_redraw (hwnd, tab_context->listview_id);
 		_app_wg_listview_refresh (hwnd);
 		_app_profile_save (hwnd);
 	}
@@ -609,6 +645,9 @@ VOID _app_wg_command_apptunnel (
 		if (!ptr_tunnel)
 			return;
 
+		if (!ptr_tunnel->is_enabled)
+			_app_wg_settunnelenabled (hwnd, ptr_tunnel, TRUE);
+
 		new_mode = WG_APP_MODE_TUNNEL;
 		new_tunnel_hash = ptr_tunnel->tunnel_hash;
 		_r_obj_dereference (ptr_tunnel);
@@ -634,6 +673,7 @@ VOID _app_wg_command_apptunnel (
 	if (is_changed)
 	{
 		_app_listview_updateby_id (hwnd, tab_context->listview_id, PR_UPDATE_FORCE);
+		_r_listview_redraw (hwnd, tab_context->listview_id);
 		_app_wg_listview_refresh (hwnd);
 		_app_profile_save (hwnd);
 	}
@@ -1131,6 +1171,16 @@ VOID _app_wg_applycombobox (
 	else if (cur >= 2)
 	{
 		ULONG tunnel_hash = (ULONG)_r_combobox_getitemlparam (hwnd, ctrl_id, cur);
+		PITEM_WG_TUNNEL ptr_tunnel = _app_wg_gettunnelbyhash (tunnel_hash);
+
+		if (ptr_tunnel)
+		{
+			if (!ptr_tunnel->is_enabled)
+				_app_wg_settunnelenabled (_r_app_gethwnd (), ptr_tunnel, TRUE);
+
+			_r_obj_dereference (ptr_tunnel);
+		}
+
 		_app_wg_setapptunnel (NULL, ptr_app, WG_APP_MODE_TUNNEL, tunnel_hash);
 	}
 }
@@ -1201,6 +1251,16 @@ VOID _app_wg_apply_rule_combobox (
 	else if (cur >= 2)
 	{
 		ULONG tunnel_hash = (ULONG)_r_combobox_getitemlparam (hwnd, ctrl_id, cur);
+		PITEM_WG_TUNNEL ptr_tunnel = _app_wg_gettunnelbyhash (tunnel_hash);
+
+		if (ptr_tunnel)
+		{
+			if (!ptr_tunnel->is_enabled)
+				_app_wg_settunnelenabled (_r_app_gethwnd (), ptr_tunnel, TRUE);
+
+			_r_obj_dereference (ptr_tunnel);
+		}
+
 		_app_wg_setruletunnel (NULL, ptr_rule, WG_APP_MODE_TUNNEL, tunnel_hash);
 	}
 }

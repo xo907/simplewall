@@ -182,6 +182,9 @@ FORCEINLINE BOOLEAN _r_compat_toolbar_setbutton (
 	_In_ INT image
 )
 {
+	if (image == I_DEFAULT)
+		image = I_IMAGENONE;
+
 	return (_r_toolbar_setbutton) (hwnd, ctrl_id, command_id, (LPWSTR)string, style, state, image);
 }
 
@@ -820,7 +823,7 @@ FORCEINLINE HRESULT _r_imagelist_setimagecount (
 	_In_ UINT count
 )
 {
-	return ImageList_SetImageCount (himg, count) ? S_OK : E_FAIL;
+	return IImageList2_SetImageCount ((IImageList2*)himg, count);
 }
 
 FORCEINLINE HRESULT _r_imagelist_replace (
@@ -830,7 +833,7 @@ FORCEINLINE HRESULT _r_imagelist_replace (
 	_In_ INT index
 )
 {
-	return ImageList_Replace (himg, index, hbitmap, hmask) ? S_OK : E_FAIL;
+	return IImageList2_Replace ((IImageList2*)himg, index, hbitmap, hmask);
 }
 
 FORCEINLINE VOID _r_listview_scroll (
