@@ -702,6 +702,87 @@ FORCEINLINE NTSTATUS _r_compat_fs_setattributes (
 	return (_r_fs_setattributes) (hfile, path, attributes);
 }
 
+// Public henrypp/routine passes NULL for mandatory [out] ActualByteCount to RtlUTF8ToUnicodeN/RtlUnicodeToUTF8N,
+// causing an instant 0xC0000005 access violation on Windows. Replace both with safe Win32 UTF-8/UTF-16 helpers.
+FORCEINLINE NTSTATUS _r_compat_str_utf8toutf16 (
+	_In_ PR_BYTEREF string,
+	_Out_ PR_STRING_PTR out_buffer
+)
+{
+	PR_STRING out_string;
+	int chars_needed;
+
+	*out_buffer = NULL;
+
+	if (!string || !string->buffer || string->length == 0)
+	{
+		out_string = _r_obj_createstring_ex (NULL, 0);
+		out_string->length = 0;
+		out_string->buffer[0] = UNICODE_NULL;
+		*out_buffer = out_string;
+		return STATUS_SUCCESS;
+	}
+
+	chars_needed = MultiByteToWideChar (CP_UTF8, 0, string->buffer, (int)string->length, NULL, 0);
+
+	if (chars_needed <= 0)
+		return STATUS_UNSUCCESSFUL;
+
+	out_string = _r_obj_createstring_ex (NULL, (ULONG_PTR)chars_needed * sizeof (WCHAR));
+
+	if (MultiByteToWideChar (CP_UTF8, 0, string->buffer, (int)string->length, out_string->buffer, chars_needed) <= 0)
+	{
+		_r_obj_dereference (out_string);
+		return STATUS_UNSUCCESSFUL;
+	}
+
+	out_string->buffer[chars_needed] = UNICODE_NULL;
+	*out_buffer = out_string;
+
+	return STATUS_SUCCESS;
+}
+
+FORCEINLINE NTSTATUS _r_compat_str_utf16toutf8 (
+	_In_ PR_STRINGREF string,
+	_Out_ PR_BYTE_PTR out_buffer
+)
+{
+	PR_BYTE out_bytes;
+	int wchars;
+	int bytes_needed;
+
+	*out_buffer = NULL;
+
+	if (!string || !string->buffer || string->length == 0)
+	{
+		out_bytes = _r_obj_createbyte_ex (NULL, 0);
+		out_bytes->length = 0;
+		out_bytes->buffer[0] = ANSI_NULL;
+		*out_buffer = out_bytes;
+		return STATUS_SUCCESS;
+	}
+
+	wchars = (int)(string->length / sizeof (WCHAR));
+	bytes_needed = WideCharToMultiByte (CP_UTF8, 0, string->buffer, wchars, NULL, 0, NULL, NULL);
+
+	if (bytes_needed <= 0)
+		return STATUS_UNSUCCESSFUL;
+
+	out_bytes = _r_obj_createbyte_ex (NULL, (ULONG_PTR)bytes_needed);
+
+	if (WideCharToMultiByte (CP_UTF8, 0, string->buffer, wchars, out_bytes->buffer, bytes_needed, NULL, NULL) <= 0)
+	{
+		_r_obj_dereference (out_bytes);
+		return STATUS_UNSUCCESSFUL;
+	}
+
+	out_bytes->length = (ULONG_PTR)bytes_needed;
+	out_bytes->buffer[bytes_needed] = ANSI_NULL;
+	*out_buffer = out_bytes;
+
+	return STATUS_SUCCESS;
+}
+
 // Redirect macros to the compatibility adapters
 #define _r_obj_initializestringref _r_compat_obj_initializestringref
 #define _r_str_gethash _r_compat_str_gethash
@@ -763,6 +844,8 @@ FORCEINLINE NTSTATUS _r_compat_fs_setattributes (
 #define _r_str_fromsid _r_compat_str_fromsid
 #define _r_res_queryversion _r_compat_res_queryversion
 #define _r_fs_setattributes _r_compat_fs_setattributes
+#define _r_str_utf8toutf16 _r_compat_str_utf8toutf16
+#define _r_str_utf16toutf8 _r_compat_str_utf16toutf8
 
 #define _r_sys_createthread(thread_handle, hprocess, base_address, arglist, environment, thread_name) \
 	(_r_sys_createthread) ((thread_handle), (hprocess), (PUSER_THREAD_START_ROUTINE)(PVOID)(base_address), (arglist), (environment), (thread_name))
