@@ -24,6 +24,10 @@ typedef const SID *PCSID;
 #define IN6_IS_ADDR_ULA(a) ((((const UCHAR *)(a))[0] & 0xFE) == 0xFC)
 #endif
 
+#ifndef PR_FILEDIALOG_MULTISELECT
+#define PR_FILEDIALOG_MULTISELECT 0x0008
+#endif
+
 typedef BOOL (WINAPI *CCAAC2)(
 	_Out_ HCATADMIN *phCatAdmin,
 	_In_opt_ const GUID *pgSubsystem,
@@ -526,6 +530,145 @@ FORCEINLINE VOID _r_compat_calc_filetime2largeinteger (
 	(_r_calc_filetime2largeinteger) (file_time, out_buffer);
 }
 
+FORCEINLINE VOID _r_compat_str_copystring (
+	_Out_writes_z_ (buffer_length) LPWSTR buffer,
+	_In_ ULONG_PTR buffer_length,
+	_In_ PCR_STRINGREF string
+)
+{
+	(_r_str_copystring) (buffer, buffer_length, (PR_STRINGREF)string);
+}
+
+FORCEINLINE ULONG_PTR _r_compat_str_getlength2 (
+	_In_ PCR_STRINGREF string
+)
+{
+	return (_r_str_getlength2) ((PR_STRINGREF)string);
+}
+
+FORCEINLINE BOOLEAN _r_compat_str_splitatchar (
+	_In_ PCR_STRINGREF string,
+	_In_ WCHAR separator,
+	_Out_ PR_STRINGREF first_part,
+	_Out_ PR_STRINGREF second_part
+)
+{
+	return (_r_str_splitatchar) ((PR_STRINGREF)string, separator, first_part, second_part);
+}
+
+FORCEINLINE ULONG _r_compat_str_toulong (
+	_In_ PCR_STRINGREF string
+)
+{
+	return (_r_str_toulong) ((PR_STRINGREF)string);
+}
+
+FORCEINLINE LONG _r_compat_str_versioncompare (
+	_In_ PCR_STRINGREF v1,
+	_In_ PCR_STRINGREF v2
+)
+{
+	return (_r_str_versioncompare) ((PR_STRINGREF)v1, (PR_STRINGREF)v2);
+}
+
+FORCEINLINE VOID _r_compat_filedialog_setpath (
+	_Inout_ PR_FILE_DIALOG file_dialog,
+	_In_ PCR_STRINGREF path
+)
+{
+	PR_STRING tmp;
+
+	if (!path || !path->buffer || !path->length)
+		return;
+
+	tmp = _r_obj_createstring2 ((PR_STRINGREF)path);
+	(_r_filedialog_setpath) (file_dialog, tmp->buffer);
+	_r_obj_dereference (tmp);
+}
+
+FORCEINLINE VOID _r_compat_listview_setstyle (
+	_In_ HWND hwnd,
+	_In_opt_ INT ctrl_id,
+	_In_opt_ LONG_PTR ex_style,
+	_In_ BOOL is_groupview
+)
+{
+	(_r_listview_setstyle) (hwnd, ctrl_id, (ULONG)ex_style, is_groupview);
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_setprocessprivilege (
+	_In_opt_ HWND hwnd,
+	_In_ HANDLE process_handle,
+	_In_reads_ (count) PULONG privileges,
+	_In_ ULONG count,
+	_In_ BOOLEAN is_enable
+)
+{
+	UNREFERENCED_PARAMETER (hwnd);
+	return (_r_sys_setprocessprivilege) (process_handle, privileges, count, is_enable);
+}
+
+FORCEINLINE PR_STRINGREF _r_compat_sys_getimagepath ()
+{
+	static R_STRINGREF sr = {0};
+
+	if (!sr.buffer)
+		(_r_obj_initializestringref) (&sr, (_r_sys_getimagepath) ());
+
+	return &sr;
+}
+
+FORCEINLINE VOID _r_compat_update_addcomponent (
+	_In_ LPCWSTR full_name,
+	_In_ LPCWSTR short_name,
+	_In_ LPCWSTR version,
+	_In_ PCR_STRINGREF target_path,
+	_In_ BOOLEAN is_installer
+)
+{
+	PR_STRING tmp = _r_obj_createstring2 ((PR_STRINGREF)target_path);
+	(_r_update_addcomponent) (full_name, short_name, version, tmp, is_installer);
+	_r_obj_dereference (tmp);
+}
+
+FORCEINLINE NTSTATUS _r_compat_path_makebackup (
+	_In_ PCR_STRINGREF path,
+	_In_ BOOLEAN is_removesourcefile
+)
+{
+	PR_STRING tmp = _r_obj_createstring2 ((PR_STRINGREF)path);
+	NTSTATUS status = (_r_path_makebackup) (tmp, is_removesourcefile);
+	_r_obj_dereference (tmp);
+	return status;
+}
+
+FORCEINLINE NTSTATUS _r_compat_sys_createprocess (
+	_In_opt_ PCR_STRINGREF file_name,
+	_In_opt_ PCR_STRINGREF command_line,
+	_In_opt_ PCR_STRINGREF directory,
+	_In_ BOOLEAN is_wait
+)
+{
+	PR_STRING fn_s = file_name ? _r_obj_createstring2 ((PR_STRINGREF)file_name) : NULL;
+	PR_STRING cl_s = command_line ? _r_obj_createstring2 ((PR_STRINGREF)command_line) : NULL;
+	PR_STRING dr_s = directory ? _r_obj_createstring2 ((PR_STRINGREF)directory) : NULL;
+	NTSTATUS status = (_r_sys_createprocess) (
+		fn_s ? fn_s->buffer : NULL,
+		cl_s ? cl_s->buffer : NULL,
+		dr_s ? dr_s->buffer : NULL,
+		is_wait
+	);
+
+	if (fn_s)
+		_r_obj_dereference (fn_s);
+	if (cl_s)
+		_r_obj_dereference (cl_s);
+	if (dr_s)
+		_r_obj_dereference (dr_s);
+
+	return status;
+}
+
 // Redirect macros to the compatibility adapters
 #define _r_obj_initializestringref _r_compat_obj_initializestringref
 #define _r_str_gethash _r_compat_str_gethash
@@ -572,6 +715,18 @@ FORCEINLINE VOID _r_compat_calc_filetime2largeinteger (
 #define _r_path_geticon _r_compat_path_geticon
 #define _r_unixtime_to_filetime _r_compat_unixtime_to_filetime
 #define _r_calc_filetime2largeinteger _r_compat_calc_filetime2largeinteger
+#define _r_str_copystring _r_compat_str_copystring
+#define _r_str_getlength2 _r_compat_str_getlength2
+#define _r_str_splitatchar _r_compat_str_splitatchar
+#define _r_str_toulong _r_compat_str_toulong
+#define _r_str_versioncompare _r_compat_str_versioncompare
+#define _r_filedialog_setpath _r_compat_filedialog_setpath
+#define _r_listview_setstyle _r_compat_listview_setstyle
+#define _r_sys_setprocessprivilege _r_compat_sys_setprocessprivilege
+#define _r_sys_getimagepath _r_compat_sys_getimagepath
+#define _r_update_addcomponent _r_compat_update_addcomponent
+#define _r_path_makebackup _r_compat_path_makebackup
+#define _r_sys_createprocess _r_compat_sys_createprocess
 
 #define _r_sys_createthread(thread_handle, hprocess, base_address, arglist, environment, thread_name) \
 	(_r_sys_createthread) ((thread_handle), (hprocess), (PUSER_THREAD_START_ROUTINE)(PVOID)(base_address), (arglist), (environment), (thread_name))
