@@ -20,43 +20,10 @@ static HANDLE wg_hnetwork_thread = NULL;
 static HANDLE wg_hflow_thread = NULL;
 static HANDLE wg_hts_tcp_v4_thread = NULL;
 static HANDLE wg_hts_tcp_v6_thread = NULL;
-static HANDLE wg_hts_udp_thread = NULL;
-static HANDLE wg_hts_route_thread = NULL;
 static volatile LONG wg_engine_running = 0;
 static ULONG wg_my_pid = 0;
 
-// Lock-free atomic bitsets tracking ephemeral ports bound by our own relay sockets
-static volatile LONG wg_own_tcp_ports[2048] = {0};
-static volatile LONG wg_own_udp_ports[2048] = {0};
-
-static VOID _app_wg_own_port_set (
-	_In_ UINT8 proto,
-	_In_ uint16_t port
-)
-{
-	volatile LONG *bits = (proto == IPPROTO_TCP) ? wg_own_tcp_ports : wg_own_udp_ports;
-	_InterlockedOr (&bits[port >> 5], (LONG)(1UL << (port & 31u)));
-}
-
-static VOID _app_wg_own_port_clear (
-	_In_ UINT8 proto,
-	_In_ uint16_t port
-)
-{
-	volatile LONG *bits = (proto == IPPROTO_TCP) ? wg_own_tcp_ports : wg_own_udp_ports;
-	_InterlockedAnd (&bits[port >> 5], ~(LONG)(1UL << (port & 31u)));
-}
-
-static BOOLEAN _app_wg_is_own_relay_port (
-	_In_ UINT8 proto,
-	_In_ uint16_t port
-)
-{
-	volatile LONG *bits = (proto == IPPROTO_TCP) ? wg_own_tcp_ports : wg_own_udp_ports;
-	return ((_InterlockedOr (&bits[port >> 5], 0) & (LONG)(1UL << (port & 31u))) != 0);
-}
-
-// Transparent per-app Tailscale TCP relay (uses IP_UNICAST_IF -> Tailscale Wintun while OS default stays on physical NIC)
+// Transparent per-app Tailscale TCP relay (uses embedded tsnet_bridge.dll userspace dialer)
 #define WG_TS_TCP_FLOWS 1024
 
 typedef struct _WG_TS_TCP_FLOW
@@ -80,19 +47,20 @@ static SOCKET wg_ts_tcp_v6_sock = INVALID_SOCKET;
 static volatile LONG wg_ts_tcp_port_v4 = 0;
 static volatile LONG wg_ts_tcp_port_v6 = 0;
 
-// Transparent per-app Tailscale UDP relay (uses IP_UNICAST_IF -> Tailscale Wintun)
+// Transparent per-app Tailscale UDP relay (uses embedded tsnet_bridge.dll userspace dialer)
 #define WG_TS_UDP_FLOWS 128
 
 typedef struct _WG_TS_UDP_FLOW
 {
-	SOCKET sock;
+	int64_t udp_id;
 	uint8_t orig_src_ip[16];
+	uint8_t orig_dst_ip[16];
 	uint16_t orig_src_port;
-	uint16_t local_port;
+	uint16_t orig_dst_port;
 	uint32_t if_idx;
 	uint32_t sub_if_idx;
 	ULONG tunnel_hash;
-	uint64_t last_seen_sec;
+	volatile LONG64 last_seen_sec;
 	BOOLEAN is_ipv6;
 	BOOLEAN in_use;
 } WG_TS_UDP_FLOW, *PWG_TS_UDP_FLOW;
@@ -1932,31 +1900,6 @@ static BOOLEAN _app_wg_is_own_tunnel_port (
 	return found;
 }
 
-static BOOLEAN _app_wg_any_tailscale_active ()
-{
-	BOOLEAN active = FALSE;
-
-	if (!wg_tunnels_list)
-		return FALSE;
-
-	_r_queuedlock_acquireshared (&lock_wg_tunnels);
-
-	for (ULONG_PTR i = 0; i < _r_obj_getlistsize (wg_tunnels_list); i++)
-	{
-		PITEM_WG_TUNNEL t = (PITEM_WG_TUNNEL)_r_obj_getlistitem (wg_tunnels_list, i);
-
-		if (t && t->kind == TUNNEL_KIND_TAILSCALE && t->is_enabled && t->is_running)
-		{
-			active = TRUE;
-			break;
-		}
-	}
-
-	_r_queuedlock_releaseshared (&lock_wg_tunnels);
-
-	return active;
-}
-
 static BOOLEAN _app_wg_match_compiled_rules (
 	_In_ ULONG app_hash,
 	_In_ UINT8 proto,
@@ -2296,72 +2239,68 @@ typedef struct _WG_TS_TCP_CONN_CTX
 	WG_TS_TCP_FLOW flow;
 } WG_TS_TCP_CONN_CTX, *PWG_TS_TCP_CONN_CTX;
 
-static BOOLEAN _app_wg_bind_socket_to_tailscale (
-	_In_ SOCKET sock,
-	_In_ BOOLEAN is_ipv6,
-	_In_ const TS_ADAPTER_INFO *ad,
-	_Out_ uint16_t *out_local_port
+typedef struct _WG_TS_TCP_BRIDGE
+{
+	SOCKET client_sock;
+	int64_t ts_conn;
+	PITEM_WG_TUNNEL ptr_tunnel;
+	volatile LONG refcount;
+} WG_TS_TCP_BRIDGE, *PWG_TS_TCP_BRIDGE;
+
+static VOID _app_wg_ts_tcp_bridge_release (
+	_Inout_ PWG_TS_TCP_BRIDGE br
 )
 {
-	*out_local_port = 0;
-
-	if (!ad->has_ts_adapter)
-		return FALSE;
-
-	if (!is_ipv6)
+	if (_InterlockedDecrement (&br->refcount) == 0)
 	{
-		struct sockaddr_in bind_sa;
-		struct sockaddr_in bound_sa;
-		int bound_len = (int)sizeof (bound_sa);
-		ULONG if_be;
+		if (br->ts_conn > 0)
+			_app_ts_tcp_close (br->ts_conn);
 
-		if (!ad->has_ts_ipv4)
-			return FALSE;
+		if (br->client_sock != INVALID_SOCKET)
+			closesocket (br->client_sock);
 
-		RtlZeroMemory (&bind_sa, sizeof (bind_sa));
-		bind_sa.sin_family = AF_INET;
-		memcpy (&bind_sa.sin_addr, ad->ts_ipv4, 4);
-		bind_sa.sin_port = 0;
+		if (br->ptr_tunnel)
+			_r_obj_dereference (br->ptr_tunnel);
 
-		if (bind (sock, (const struct sockaddr *)&bind_sa, (int)sizeof (bind_sa)) != 0)
-			return FALSE;
-
-		if_be = htonl (ad->ts_if_idx);
-		setsockopt (sock, IPPROTO_IP, IP_UNICAST_IF, (const char *)&if_be, (int)sizeof (if_be));
-
-		if (getsockname (sock, (struct sockaddr *)&bound_sa, &bound_len) != 0)
-			return FALSE;
-
-		*out_local_port = ntohs (bound_sa.sin_port);
-		return (*out_local_port != 0);
+		_r_mem_free (br);
 	}
-	else
+}
+
+static NTSTATUS NTAPI _app_wg_ts_tcp_down_thread (
+	_In_ PVOID arglist
+)
+{
+	PWG_TS_TCP_BRIDGE br = (PWG_TS_TCP_BRIDGE)arglist;
+	char *buf = (char *)_r_mem_allocate (32768);
+
+	while (_InterlockedCompareExchange (&wg_engine_running, 0, 0))
 	{
-		struct sockaddr_in6 bind_sa;
-		struct sockaddr_in6 bound_sa;
-		int bound_len = (int)sizeof (bound_sa);
-		ULONG if_h;
+		int n = _app_ts_tcp_read (br->ts_conn, buf, 32768);
 
-		if (!ad->has_ts_ipv6)
-			return FALSE;
+		if (n <= 0)
+			break;
 
-		RtlZeroMemory (&bind_sa, sizeof (bind_sa));
-		bind_sa.sin6_family = AF_INET6;
-		memcpy (&bind_sa.sin6_addr, ad->ts_ipv6, 16);
-		bind_sa.sin6_port = 0;
+		int off = 0;
 
-		if (bind (sock, (const struct sockaddr *)&bind_sa, (int)sizeof (bind_sa)) != 0)
-			return FALSE;
+		while (off < n)
+		{
+			int sent = send (br->client_sock, buf + off, n - off, 0);
 
-		if_h = ad->ts_if_idx;
-		setsockopt (sock, IPPROTO_IPV6, IPV6_UNICAST_IF, (const char *)&if_h, (int)sizeof (if_h));
+			if (sent <= 0)
+				goto done;
 
-		if (getsockname (sock, (struct sockaddr *)&bound_sa, &bound_len) != 0)
-			return FALSE;
+			off += sent;
+		}
 
-		*out_local_port = ntohs (bound_sa.sin6_port);
-		return (*out_local_port != 0);
+		if (br->ptr_tunnel)
+			_InterlockedExchangeAdd64 (&br->ptr_tunnel->rx_bytes, (LONG64)n);
 	}
+
+done:
+	shutdown (br->client_sock, SD_SEND);
+	_r_mem_free (buf);
+	_app_wg_ts_tcp_bridge_release (br);
+	return STATUS_SUCCESS;
 }
 
 static NTSTATUS NTAPI _app_wg_ts_tcp_pump_thread (
@@ -2371,154 +2310,63 @@ static NTSTATUS NTAPI _app_wg_ts_tcp_pump_thread (
 	PWG_TS_TCP_CONN_CTX ctx = (PWG_TS_TCP_CONN_CTX)arglist;
 	SOCKET client_sock = ctx->client_sock;
 	WG_TS_TCP_FLOW flow = ctx->flow;
-	SOCKET out_sock = INVALID_SOCKET;
-	uint16_t out_local_port = 0;
-	TS_ADAPTER_INFO ad;
-	PITEM_WG_TUNNEL ptr_tunnel = NULL;
-	char *buf = NULL;
+	char dst_str[64] = {0};
 	int nodelay = 1;
+	int64_t ts_conn = 0;
+	PWG_TS_TCP_BRIDGE br = NULL;
+	char *buf = NULL;
 
 	_r_mem_free (ctx);
 
-	if (!_app_ts_get_adapter_info (&ad) || !ad.has_ts_adapter)
-		goto cleanup;
-
-	out_sock = socket (flow.is_ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
-
-	if (out_sock == INVALID_SOCKET)
-		goto cleanup;
+	if (!inet_ntop (flow.is_ipv6 ? AF_INET6 : AF_INET, flow.orig_dst_ip, dst_str, sizeof (dst_str)))
+	{
+		closesocket (client_sock);
+		return STATUS_SUCCESS;
+	}
 
 	setsockopt (client_sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, (int)sizeof (nodelay));
-	setsockopt (out_sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, (int)sizeof (nodelay));
 
-	if (!_app_wg_bind_socket_to_tailscale (out_sock, flow.is_ipv6, &ad, &out_local_port))
-		goto cleanup;
+	ts_conn = _app_ts_tcp_dial (dst_str, flow.orig_dst_port, 15000);
 
-	_app_wg_own_port_set (IPPROTO_TCP, out_local_port);
-
-	if (!flow.is_ipv6)
+	if (ts_conn <= 0)
 	{
-		struct sockaddr_in dst_sa;
-		RtlZeroMemory (&dst_sa, sizeof (dst_sa));
-		dst_sa.sin_family = AF_INET;
-		memcpy (&dst_sa.sin_addr, flow.orig_dst_ip, 4);
-		dst_sa.sin_port = htons (flow.orig_dst_port);
-
-		if (connect (out_sock, (const struct sockaddr *)&dst_sa, (int)sizeof (dst_sa)) != 0)
-			goto cleanup;
-	}
-	else
-	{
-		struct sockaddr_in6 dst_sa;
-		RtlZeroMemory (&dst_sa, sizeof (dst_sa));
-		dst_sa.sin6_family = AF_INET6;
-		memcpy (&dst_sa.sin6_addr, flow.orig_dst_ip, 16);
-		dst_sa.sin6_port = htons (flow.orig_dst_port);
-
-		if (connect (out_sock, (const struct sockaddr *)&dst_sa, (int)sizeof (dst_sa)) != 0)
-			goto cleanup;
+		closesocket (client_sock);
+		return STATUS_SUCCESS;
 	}
 
-	ptr_tunnel = _app_wg_gettunnelbyhash (flow.tunnel_hash);
+	br = (PWG_TS_TCP_BRIDGE)_r_mem_allocate (sizeof (WG_TS_TCP_BRIDGE));
+	br->client_sock = client_sock;
+	br->ts_conn = ts_conn;
+	br->ptr_tunnel = _app_wg_gettunnelbyhash (flow.tunnel_hash);
+	br->refcount = 2;
+
+	if (!NT_SUCCESS (_r_sys_createthread (NULL, NtCurrentProcess (), &_app_wg_ts_tcp_down_thread, br, NULL, L"WgTsTcpDown")))
+	{
+		_app_wg_ts_tcp_bridge_release (br);
+		_app_wg_ts_tcp_bridge_release (br);
+		return STATUS_SUCCESS;
+	}
+
 	buf = (char *)_r_mem_allocate (32768);
 
-	BOOLEAN client_open = TRUE;
-	BOOLEAN out_open = TRUE;
-
-	while (_InterlockedCompareExchange (&wg_engine_running, 0, 0) && (client_open || out_open))
+	while (_InterlockedCompareExchange (&wg_engine_running, 0, 0))
 	{
-		fd_set rfds;
-		struct timeval tv;
+		int n = recv (br->client_sock, buf, 32768, 0);
 
-		FD_ZERO (&rfds);
-		if (client_open)
-			FD_SET (client_sock, &rfds);
-		if (out_open)
-			FD_SET (out_sock, &rfds);
-
-		tv.tv_sec = 1;
-		tv.tv_usec = 0;
-
-		int ready = select (0, &rfds, NULL, NULL, &tv);
-
-		if (ready < 0)
+		if (n <= 0)
 			break;
 
-		if (ready == 0)
-			continue;
+		if (_app_ts_tcp_write (br->ts_conn, buf, n) < 0)
+			break;
 
-		if (client_open && FD_ISSET (client_sock, &rfds))
-		{
-			int n = recv (client_sock, buf, 32768, 0);
-
-			if (n <= 0)
-			{
-				client_open = FALSE;
-				shutdown (out_sock, SD_SEND);
-			}
-			else
-			{
-				int off = 0;
-				while (off < n)
-				{
-					int sent = send (out_sock, buf + off, n - off, 0);
-					if (sent <= 0)
-					{
-						out_open = FALSE;
-						client_open = FALSE;
-						break;
-					}
-					off += sent;
-				}
-				if (ptr_tunnel)
-					_InterlockedExchangeAdd64 (&ptr_tunnel->tx_bytes, (LONG64)n);
-			}
-		}
-
-		if (out_open && FD_ISSET (out_sock, &rfds))
-		{
-			int n = recv (out_sock, buf, 32768, 0);
-
-			if (n <= 0)
-			{
-				out_open = FALSE;
-				shutdown (client_sock, SD_SEND);
-			}
-			else
-			{
-				int off = 0;
-				while (off < n)
-				{
-					int sent = send (client_sock, buf + off, n - off, 0);
-					if (sent <= 0)
-					{
-						out_open = FALSE;
-						client_open = FALSE;
-						break;
-					}
-					off += sent;
-				}
-				if (ptr_tunnel)
-					_InterlockedExchangeAdd64 (&ptr_tunnel->rx_bytes, (LONG64)n);
-			}
-		}
+		if (br->ptr_tunnel)
+			_InterlockedExchangeAdd64 (&br->ptr_tunnel->tx_bytes, (LONG64)n);
 	}
 
-cleanup:
-	if (buf)
-		_r_mem_free (buf);
-
-	if (ptr_tunnel)
-		_r_obj_dereference (ptr_tunnel);
-
-	if (out_sock != INVALID_SOCKET)
-		closesocket (out_sock);
-
-	if (out_local_port != 0)
-		_app_wg_own_port_clear (IPPROTO_TCP, out_local_port);
-
-	if (client_sock != INVALID_SOCKET)
-		closesocket (client_sock);
+	_app_ts_tcp_close (br->ts_conn);
+	shutdown (br->client_sock, SD_BOTH);
+	_r_mem_free (buf);
+	_app_wg_ts_tcp_bridge_release (br);
 
 	return STATUS_SUCCESS;
 }
@@ -2587,6 +2435,109 @@ static NTSTATUS NTAPI _app_wg_ts_tcp_accept_thread (
 	return STATUS_SUCCESS;
 }
 
+typedef struct _WG_TS_UDP_READER_CTX
+{
+	ULONG slot_idx;
+	int64_t udp_id;
+	uint8_t orig_src_ip[16];
+	uint8_t orig_dst_ip[16];
+	uint16_t orig_src_port;
+	uint16_t orig_dst_port;
+	uint32_t if_idx;
+	uint32_t sub_if_idx;
+	ULONG tunnel_hash;
+	BOOLEAN is_ipv6;
+} WG_TS_UDP_READER_CTX, *PWG_TS_UDP_READER_CTX;
+
+static NTSTATUS NTAPI _app_wg_ts_udp_flow_recv_thread (
+	_In_ PVOID arglist
+)
+{
+	PWG_TS_UDP_READER_CTX ctx = (PWG_TS_UDP_READER_CTX)arglist;
+	uint8_t *recv_buf = (uint8_t *)_r_mem_allocate (WG_MAX_PACKET_SIZE);
+	uint8_t *out_pkt = (uint8_t *)_r_mem_allocate (WG_MAX_PACKET_SIZE);
+	uint64_t last_rx = _app_wg_monotonic_sec ();
+
+	while (_InterlockedCompareExchange (&wg_engine_running, 0, 0))
+	{
+		int n = _app_ts_udp_read (ctx->udp_id, recv_buf, WG_MAX_PACKET_SIZE - 64, 500);
+
+		if (n < 0)
+			break;
+
+		uint64_t now_sec = _app_wg_monotonic_sec ();
+
+		if (n == 0)
+		{
+			uint64_t last_tx = last_rx;
+			if (wg_ts_udp_flows && ctx->slot_idx < WG_TS_UDP_FLOWS)
+			{
+				LONG64 ts = _InterlockedCompareExchange64 (&wg_ts_udp_flows[ctx->slot_idx].last_seen_sec, 0, 0);
+				if ((uint64_t)ts > last_tx)
+					last_tx = (uint64_t)ts;
+			}
+			if (now_sec > last_tx && (now_sec - last_tx) > 90u)
+				break;
+			continue;
+		}
+
+		last_rx = now_sec;
+
+		size_t out_len = 0;
+
+		if (wg_build_udp_packet (
+			out_pkt,
+			WG_MAX_PACKET_SIZE,
+			ctx->is_ipv6 ? true : false,
+			ctx->orig_dst_ip,
+			ctx->orig_dst_port,
+			ctx->orig_src_ip,
+			ctx->orig_src_port,
+			recv_buf,
+			(size_t)n,
+			&out_len))
+		{
+			WINDIVERT_ADDRESS addr;
+			RtlZeroMemory (&addr, sizeof (addr));
+			addr.Layer = WINDIVERT_LAYER_NETWORK;
+			addr.Outbound = 0;
+			addr.Network.IfIdx = ctx->if_idx;
+			addr.Network.SubIfIdx = ctx->sub_if_idx;
+			addr.IPChecksum = 1u;
+			addr.UDPChecksum = 1u;
+
+			if (ctx->orig_dst_port == 53u)
+				_app_wg_dns_ingest_udp_packet (out_pkt, out_len);
+
+			wg_wd.Send (wg_hnetwork, out_pkt, (UINT)out_len, NULL, &addr);
+
+			PITEM_WG_TUNNEL ptr_tunnel = _app_wg_gettunnelbyhash (ctx->tunnel_hash);
+			if (ptr_tunnel)
+			{
+				_InterlockedExchangeAdd64 (&ptr_tunnel->rx_bytes, (LONG64)n);
+				_r_obj_dereference (ptr_tunnel);
+			}
+		}
+	}
+
+	if (wg_ts_udp_flows && ctx->slot_idx < WG_TS_UDP_FLOWS)
+	{
+		_r_queuedlock_acquireexclusive (&lock_wg_ts_udp);
+		if (wg_ts_udp_flows[ctx->slot_idx].in_use && wg_ts_udp_flows[ctx->slot_idx].udp_id == ctx->udp_id)
+		{
+			wg_ts_udp_flows[ctx->slot_idx].in_use = FALSE;
+			wg_ts_udp_flows[ctx->slot_idx].udp_id = 0;
+		}
+		_r_queuedlock_releaseexclusive (&lock_wg_ts_udp);
+	}
+
+	_app_ts_udp_close (ctx->udp_id);
+	_r_mem_free (recv_buf);
+	_r_mem_free (out_pkt);
+	_r_mem_free (ctx);
+	return STATUS_SUCCESS;
+}
+
 static BOOLEAN _app_wg_ts_udp_send (
 	_In_ BOOLEAN is_ipv6,
 	_In_ const uint8_t *orig_src_ip,
@@ -2602,13 +2553,14 @@ static BOOLEAN _app_wg_ts_udp_send (
 )
 {
 	size_t ip_len = is_ipv6 ? 16u : 4u;
-	SOCKET use_sock = INVALID_SOCKET;
+	int64_t use_id = 0;
 	ULONG empty_idx = WG_TS_UDP_FLOWS;
 	ULONG oldest_idx = 0;
 	uint64_t oldest_ts = UINT64_MAX;
-	TS_ADAPTER_INFO ad;
+	BOOLEAN need_dial = FALSE;
+	ULONG chosen_slot = 0;
 
-	if (!wg_ts_udp_flows || !_app_ts_get_adapter_info (&ad) || !ad.has_ts_adapter)
+	if (!wg_ts_udp_flows)
 		return FALSE;
 
 	_r_queuedlock_acquireexclusive (&lock_wg_ts_udp);
@@ -2621,17 +2573,20 @@ static BOOLEAN _app_wg_ts_udp_send (
 		{
 			if (f->is_ipv6 == is_ipv6 &&
 				f->orig_src_port == orig_src_port &&
-				memcmp (f->orig_src_ip, orig_src_ip, ip_len) == 0)
+				f->orig_dst_port == orig_dst_port &&
+				memcmp (f->orig_src_ip, orig_src_ip, ip_len) == 0 &&
+				memcmp (f->orig_dst_ip, orig_dst_ip, ip_len) == 0)
 			{
-				f->last_seen_sec = now_sec;
+				_InterlockedExchange64 (&f->last_seen_sec, (LONG64)now_sec);
 				f->tunnel_hash = tunnel_hash;
-				use_sock = f->sock;
+				use_id = f->udp_id;
 				break;
 			}
 
-			if (f->last_seen_sec < oldest_ts)
+			uint64_t ts = (uint64_t)_InterlockedCompareExchange64 (&f->last_seen_sec, 0, 0);
+			if (ts < oldest_ts)
 			{
-				oldest_ts = f->last_seen_sec;
+				oldest_ts = ts;
 				oldest_idx = i;
 			}
 		}
@@ -2641,247 +2596,75 @@ static BOOLEAN _app_wg_ts_udp_send (
 		}
 	}
 
-	if (use_sock == INVALID_SOCKET)
+	if (use_id == 0)
 	{
-		ULONG slot = (empty_idx < WG_TS_UDP_FLOWS) ? empty_idx : oldest_idx;
-		PWG_TS_UDP_FLOW f = &wg_ts_udp_flows[slot];
-
-		if (f->in_use)
-		{
-			if (f->sock != INVALID_SOCKET)
-				closesocket (f->sock);
-			if (f->local_port != 0)
-				_app_wg_own_port_clear (IPPROTO_UDP, f->local_port);
-			f->in_use = FALSE;
-		}
-
-		SOCKET s = socket (is_ipv6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-		uint16_t lport = 0;
-
-		if (s != INVALID_SOCKET)
-		{
-			u_long nonblock = 1;
-			ioctlsocket (s, FIONBIO, &nonblock);
-
-			if (_app_wg_bind_socket_to_tailscale (s, is_ipv6, &ad, &lport))
-			{
-				_app_wg_own_port_set (IPPROTO_UDP, lport);
-				RtlZeroMemory (f, sizeof (*f));
-				f->sock = s;
-				f->is_ipv6 = is_ipv6;
-				memcpy (f->orig_src_ip, orig_src_ip, ip_len);
-				f->orig_src_port = orig_src_port;
-				f->local_port = lport;
-				f->if_idx = if_idx;
-				f->sub_if_idx = sub_if_idx;
-				f->tunnel_hash = tunnel_hash;
-				f->last_seen_sec = now_sec;
-				f->in_use = TRUE;
-				use_sock = s;
-			}
-			else
-			{
-				closesocket (s);
-			}
-		}
+		chosen_slot = (empty_idx < WG_TS_UDP_FLOWS) ? empty_idx : oldest_idx;
+		need_dial = TRUE;
 	}
 
 	_r_queuedlock_releaseexclusive (&lock_wg_ts_udp);
 
-	if (use_sock == INVALID_SOCKET)
-		return FALSE;
-
-	int rc;
-
-	if (!is_ipv6)
+	if (need_dial)
 	{
-		struct sockaddr_in dst_sa;
-		RtlZeroMemory (&dst_sa, sizeof (dst_sa));
-		dst_sa.sin_family = AF_INET;
-		memcpy (&dst_sa.sin_addr, orig_dst_ip, 4);
-		dst_sa.sin_port = htons (orig_dst_port);
-		rc = sendto (use_sock, (const char *)payload, (int)payload_len, 0, (const struct sockaddr *)&dst_sa, (int)sizeof (dst_sa));
-	}
-	else
-	{
-		struct sockaddr_in6 dst_sa;
-		RtlZeroMemory (&dst_sa, sizeof (dst_sa));
-		dst_sa.sin6_family = AF_INET6;
-		memcpy (&dst_sa.sin6_addr, orig_dst_ip, 16);
-		dst_sa.sin6_port = htons (orig_dst_port);
-		rc = sendto (use_sock, (const char *)payload, (int)payload_len, 0, (const struct sockaddr *)&dst_sa, (int)sizeof (dst_sa));
-	}
+		char dial_ip[64] = {0};
+		BOOLEAN is_lan_dns = (orig_dst_port == 53u) && (is_ipv6 ? wg_is_private_or_special_v6 (orig_dst_ip) : wg_is_private_or_special_v4 (orig_dst_ip));
 
-	return (rc >= 0);
-}
-
-static NTSTATUS NTAPI _app_wg_ts_udp_recv_thread (
-	_In_ PVOID arglist
-)
-{
-	uint8_t *recv_buf = (uint8_t *)_r_mem_allocate (WG_MAX_PACKET_SIZE);
-	uint8_t *out_pkt = (uint8_t *)_r_mem_allocate (WG_MAX_PACKET_SIZE);
-
-	UNREFERENCED_PARAMETER (arglist);
-
-	while (_InterlockedCompareExchange (&wg_engine_running, 0, 0))
-	{
-		SOCKET batch_socks[60];
-		WG_TS_UDP_FLOW batch_flows[60];
-		ULONG batch_count = 0;
-		uint64_t now_sec = _app_wg_monotonic_sec ();
-
-		if (!wg_ts_udp_flows)
+		if (is_lan_dns)
 		{
-			Sleep (50);
-			continue;
+			strcpy_s (dial_ip, sizeof (dial_ip), is_ipv6 ? "2606:4700:4700::1111" : "1.1.1.1");
 		}
+		else if (!inet_ntop (is_ipv6 ? AF_INET6 : AF_INET, orig_dst_ip, dial_ip, sizeof (dial_ip)))
+		{
+			return FALSE;
+		}
+
+		use_id = _app_ts_udp_dial (dial_ip, orig_dst_port, 5000);
+
+		if (use_id <= 0)
+			return FALSE;
+
+		PWG_TS_UDP_READER_CTX rctx = (PWG_TS_UDP_READER_CTX)_r_mem_allocate (sizeof (WG_TS_UDP_READER_CTX));
+		rctx->slot_idx = chosen_slot;
+		rctx->udp_id = use_id;
+		memcpy (rctx->orig_src_ip, orig_src_ip, ip_len);
+		memcpy (rctx->orig_dst_ip, orig_dst_ip, ip_len);
+		rctx->orig_src_port = orig_src_port;
+		rctx->orig_dst_port = orig_dst_port;
+		rctx->if_idx = if_idx;
+		rctx->sub_if_idx = sub_if_idx;
+		rctx->tunnel_hash = tunnel_hash;
+		rctx->is_ipv6 = is_ipv6;
 
 		_r_queuedlock_acquireexclusive (&lock_wg_ts_udp);
+		PWG_TS_UDP_FLOW f = &wg_ts_udp_flows[chosen_slot];
+		int64_t evicted_id = f->in_use ? f->udp_id : 0;
 
-		for (ULONG i = 0; i < WG_TS_UDP_FLOWS; i++)
-		{
-			PWG_TS_UDP_FLOW f = &wg_ts_udp_flows[i];
-
-			if (!f->in_use)
-				continue;
-
-			if (now_sec > f->last_seen_sec && (now_sec - f->last_seen_sec) > 120u)
-			{
-				if (f->sock != INVALID_SOCKET)
-					closesocket (f->sock);
-				if (f->local_port != 0)
-					_app_wg_own_port_clear (IPPROTO_UDP, f->local_port);
-				f->sock = INVALID_SOCKET;
-				f->in_use = FALSE;
-				continue;
-			}
-
-			if (batch_count < 60 && f->sock != INVALID_SOCKET)
-			{
-				batch_socks[batch_count] = f->sock;
-				batch_flows[batch_count] = *f;
-				batch_count++;
-			}
-		}
-
+		RtlZeroMemory (f, sizeof (*f));
+		f->udp_id = use_id;
+		f->is_ipv6 = is_ipv6;
+		memcpy (f->orig_src_ip, orig_src_ip, ip_len);
+		memcpy (f->orig_dst_ip, orig_dst_ip, ip_len);
+		f->orig_src_port = orig_src_port;
+		f->orig_dst_port = orig_dst_port;
+		f->if_idx = if_idx;
+		f->sub_if_idx = sub_if_idx;
+		f->tunnel_hash = tunnel_hash;
+		_InterlockedExchange64 (&f->last_seen_sec, (LONG64)now_sec);
+		f->in_use = TRUE;
 		_r_queuedlock_releaseexclusive (&lock_wg_ts_udp);
 
-		if (batch_count == 0)
+		if (evicted_id > 0)
+			_app_ts_udp_close (evicted_id);
+
+		if (!NT_SUCCESS (_r_sys_createthread (NULL, NtCurrentProcess (), &_app_wg_ts_udp_flow_recv_thread, rctx, NULL, L"WgTsUdpRecv")))
 		{
-			Sleep (30);
-			continue;
-		}
-
-		fd_set rfds;
-		struct timeval tv;
-
-		FD_ZERO (&rfds);
-		for (ULONG i = 0; i < batch_count; i++)
-			FD_SET (batch_socks[i], &rfds);
-
-		tv.tv_sec = 0;
-		tv.tv_usec = 30000;
-
-		int ready = select (0, &rfds, NULL, NULL, &tv);
-
-		if (ready <= 0)
-			continue;
-
-		for (ULONG i = 0; i < batch_count; i++)
-		{
-			if (!FD_ISSET (batch_socks[i], &rfds))
-				continue;
-
-			for (int burst = 0; burst < 16; burst++)
-			{
-				struct sockaddr_storage from_sa;
-				int from_len = (int)sizeof (from_sa);
-				int n = recvfrom (batch_socks[i], (char *)recv_buf, WG_MAX_PACKET_SIZE - 64, 0, (struct sockaddr *)&from_sa, &from_len);
-
-				if (n <= 0)
-					break;
-
-				uint8_t from_ip[16] = {0};
-				uint16_t from_port = 0;
-
-				if (!batch_flows[i].is_ipv6 && from_sa.ss_family == AF_INET)
-				{
-					struct sockaddr_in *s4 = (struct sockaddr_in *)&from_sa;
-					memcpy (from_ip, &s4->sin_addr, 4);
-					from_port = ntohs (s4->sin_port);
-				}
-				else if (batch_flows[i].is_ipv6 && from_sa.ss_family == AF_INET6)
-				{
-					struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&from_sa;
-					memcpy (from_ip, &s6->sin6_addr, 16);
-					from_port = ntohs (s6->sin6_port);
-				}
-				else
-				{
-					continue;
-				}
-
-				size_t out_len = 0;
-
-				if (wg_build_udp_packet (
-					out_pkt,
-					WG_MAX_PACKET_SIZE,
-					batch_flows[i].is_ipv6 ? true : false,
-					from_ip,
-					from_port,
-					batch_flows[i].orig_src_ip,
-					batch_flows[i].orig_src_port,
-					recv_buf,
-					(size_t)n,
-					&out_len))
-				{
-					WINDIVERT_ADDRESS addr;
-					RtlZeroMemory (&addr, sizeof (addr));
-					addr.Layer = WINDIVERT_LAYER_NETWORK;
-					addr.Outbound = 0;
-					addr.Network.IfIdx = batch_flows[i].if_idx;
-					addr.Network.SubIfIdx = batch_flows[i].sub_if_idx;
-					addr.IPChecksum = 1u;
-					addr.UDPChecksum = 1u;
-
-					if (from_port == 53u)
-						_app_wg_dns_ingest_udp_packet (out_pkt, out_len);
-
-					wg_wd.Send (wg_hnetwork, out_pkt, (UINT)out_len, NULL, &addr);
-
-					PITEM_WG_TUNNEL ptr_tunnel = _app_wg_gettunnelbyhash (batch_flows[i].tunnel_hash);
-					if (ptr_tunnel)
-					{
-						_InterlockedExchangeAdd64 (&ptr_tunnel->rx_bytes, (LONG64)n);
-						_r_obj_dereference (ptr_tunnel);
-					}
-				}
-			}
+			_r_mem_free (rctx);
+			_app_ts_udp_close (use_id);
+			return FALSE;
 		}
 	}
 
-	_r_mem_free (recv_buf);
-	_r_mem_free (out_pkt);
-	return STATUS_SUCCESS;
-}
-
-static NTSTATUS NTAPI _app_wg_ts_route_keeper_thread (
-	_In_ PVOID arglist
-)
-{
-	UNREFERENCED_PARAMETER (arglist);
-
-	while (_InterlockedCompareExchange (&wg_engine_running, 0, 0))
-	{
-		if (_app_wg_any_tailscale_active ())
-			_app_ts_set_route_deprioritized (TRUE);
-
-		for (int i = 0; i < 15 && _InterlockedCompareExchange (&wg_engine_running, 0, 0); i++)
-			Sleep (100);
-	}
-
-	return STATUS_SUCCESS;
+	return (_app_ts_udp_write (use_id, payload, (int)payload_len) >= 0);
 }
 
 static NTSTATUS NTAPI _app_wg_network_thread (
@@ -3008,9 +2791,8 @@ static NTSTATUS NTAPI _app_wg_network_thread (
 			}
 		}
 
-		// 2) Never intercept simplewall's own WireGuard UDP sockets or Tailscale relay upstream sockets!
-		if ((proto == IPPROTO_UDP && _app_wg_is_own_tunnel_port (src_port)) ||
-			((proto == IPPROTO_TCP || proto == IPPROTO_UDP) && _app_wg_is_own_relay_port (proto, src_port)))
+		// 2) Never intercept simplewall's own WireGuard UDP sockets!
+		if (proto == IPPROTO_UDP && _app_wg_is_own_tunnel_port (src_port))
 		{
 			wg_wd.Send (wg_hnetwork, pkt, pkt_len, NULL, &addr);
 			continue;
@@ -3064,10 +2846,11 @@ static NTSTATUS NTAPI _app_wg_network_thread (
 				BOOLEAN is_lan = is_ipv6 ? wg_is_private_or_special_v6 (dst_ip) : wg_is_private_or_special_v4 (dst_ip);
 				BOOLEAN is_tailnet = (!is_ipv6 && dst_ip[0] == 100 && (dst_ip[1] & 0xC0) == 64) ||
 					(is_ipv6 && dst_ip[0] == 0xFD && dst_ip[1] == 0x7A && dst_ip[2] == 0x11 && dst_ip[3] == 0x5C);
+				BOOLEAN is_dns = (proto == IPPROTO_UDP && dst_port == 53u);
 
-				if (is_lan || is_tailnet)
+				if ((is_lan && !is_dns) || is_tailnet)
 				{
-					// Keep local LAN & direct Tailnet peers untouched
+					// Keep local LAN (except DNS which goes through exit node) & direct Tailnet peers untouched
 					_r_obj_dereference (ptr_tunnel);
 					wg_wd.Send (wg_hnetwork, pkt, pkt_len, NULL, &addr);
 					continue;
@@ -3376,20 +3159,13 @@ static VOID _app_wg_start_engine ()
 		NtResumeThread (wg_hts_tcp_v6_thread, NULL);
 	}
 
-	if (NT_SUCCESS (_r_sys_createthread (&wg_hts_udp_thread, NtCurrentProcess (), &_app_wg_ts_udp_recv_thread, NULL, &environment, L"WgTsUdpRecv")) && wg_hts_udp_thread)
-		NtResumeThread (wg_hts_udp_thread, NULL);
-
-	_r_sys_setenvironment (&environment, THREAD_PRIORITY_BELOW_NORMAL, IoPriorityLow, MEMORY_PRIORITY_NORMAL);
-	if (NT_SUCCESS (_r_sys_createthread (&wg_hts_route_thread, NtCurrentProcess (), &_app_wg_ts_route_keeper_thread, NULL, &environment, L"WgTsRouteKeeper")) && wg_hts_route_thread)
-		NtResumeThread (wg_hts_route_thread, NULL);
-
 	_r_queuedlock_releaseexclusive (&lock_wg_engine);
 }
 
 static VOID _app_wg_stop_engine ()
 {
 	HANDLE hf_thread = NULL, hn_thread = NULL;
-	HANDLE ht4_thread = NULL, ht6_thread = NULL, hu_thread = NULL, hr_thread = NULL;
+	HANDLE ht4_thread = NULL, ht6_thread = NULL;
 
 	_r_queuedlock_acquireexclusive (&lock_wg_engine);
 
@@ -3424,20 +3200,16 @@ static VOID _app_wg_stop_engine ()
 	hn_thread = wg_hnetwork_thread;
 	ht4_thread = wg_hts_tcp_v4_thread;
 	ht6_thread = wg_hts_tcp_v6_thread;
-	hu_thread = wg_hts_udp_thread;
-	hr_thread = wg_hts_route_thread;
 
 	wg_hflow_thread = NULL;
 	wg_hnetwork_thread = NULL;
 	wg_hts_tcp_v4_thread = NULL;
 	wg_hts_tcp_v6_thread = NULL;
-	wg_hts_udp_thread = NULL;
-	wg_hts_route_thread = NULL;
 
 	_r_queuedlock_releaseexclusive (&lock_wg_engine);
 
-	HANDLE to_wait[6] = {hf_thread, hn_thread, ht4_thread, ht6_thread, hu_thread, hr_thread};
-	for (int i = 0; i < 6; i++)
+	HANDLE to_wait[4] = {hf_thread, hn_thread, ht4_thread, ht6_thread};
+	for (int i = 0; i < 4; i++)
 	{
 		if (to_wait[i])
 		{
@@ -3453,10 +3225,9 @@ static VOID _app_wg_stop_engine ()
 		{
 			if (wg_ts_udp_flows[i].in_use)
 			{
-				if (wg_ts_udp_flows[i].sock != INVALID_SOCKET)
-					closesocket (wg_ts_udp_flows[i].sock);
-				if (wg_ts_udp_flows[i].local_port != 0)
-					_app_wg_own_port_clear (IPPROTO_UDP, wg_ts_udp_flows[i].local_port);
+				if (wg_ts_udp_flows[i].udp_id > 0)
+					_app_ts_udp_close (wg_ts_udp_flows[i].udp_id);
+				wg_ts_udp_flows[i].udp_id = 0;
 				wg_ts_udp_flows[i].in_use = FALSE;
 			}
 		}
@@ -3547,10 +3318,7 @@ VOID _app_wg_clear ()
 	_app_wg_stop_engine ();
 
 	if (had_ts_active)
-	{
 		_app_ts_set_exit_node_cli (NULL);
-		_app_ts_set_route_deprioritized (FALSE);
-	}
 
 	_r_queuedlock_acquireexclusive (&lock_wg_rules);
 	_app_wg_free_compiled_rules_locked ();
@@ -3560,6 +3328,7 @@ VOID _app_wg_clear ()
 VOID _app_wg_uninitialize ()
 {
 	_app_wg_clear ();
+	_app_ts_shutdown ();
 
 	SAFE_DELETE_MEMORY (wg_ts_tcp_flows);
 	SAFE_DELETE_MEMORY (wg_ts_udp_flows);
@@ -4024,7 +3793,6 @@ BOOLEAN _app_wg_settunnelenabled (
 	{
 		if (is_enabled)
 		{
-			TS_ADAPTER_INFO ad;
 			PR_STRING target_ip = NULL;
 
 			_r_queuedlock_acquireshared (&ptr_tunnel->lock);
@@ -4067,15 +3835,11 @@ BOOLEAN _app_wg_settunnelenabled (
 			ptr_tunnel->is_running = TRUE;
 			_InterlockedExchange (&ptr_tunnel->state, ptr_tunnel->ts_is_online ? WG_STATE_CONNECTED : WG_STATE_CONNECTING);
 
-			_app_ts_detect_adapters (NULL, &ad);
-			// Immediately deprioritize Tailscale interface/default-route metric so ONLY assigned apps/rules use the exit node!
-			_app_ts_set_route_deprioritized (TRUE);
 			_app_wg_ensure_engine_state ();
 		}
 		else
 		{
 			_app_ts_set_exit_node_cli (NULL);
-			_app_ts_set_route_deprioritized (FALSE);
 
 			ptr_tunnel->is_enabled = FALSE;
 			ptr_tunnel->is_running = FALSE;
@@ -4535,8 +4299,9 @@ VOID _app_wg_createwfpfilters (
 
 	_r_queuedlock_releaseshared (&lock_wg_tunnels);
 
-	if (has_active_ts)
-		_app_ts_createwfpfilters (engine_handle, guids);
+	// Always allow embedded tsnet (inside simplewall.exe) + local transparent relay when firewall is enabled
+	(void)has_active_ts;
+	_app_ts_createwfpfilters (engine_handle, guids);
 
 	if (_r_obj_isempty2 (active) || !config.my_path)
 	{

@@ -437,6 +437,7 @@
     <ClInclude Include="src\wfp.h" />
     <ClInclude Include="src\tailscale.h" />
     <ClInclude Include="src\tailscale_parse.h" />
+    <ClInclude Include="src\tsnet_dyn.h" />
     <ClInclude Include="src\wg_config.h" />
     <ClInclude Include="src\wg_crypto.h" />
     <ClInclude Include="src\wg_protocol.h" />

@@ -2933,6 +2933,18 @@ INT_PTR CALLBACK DlgProc (
 					break;
 				}
 
+				case IDM_TS_LOGIN:
+				{
+					_app_ts_login_async (hwnd);
+					break;
+				}
+
+				case IDM_TS_LOGOUT:
+				{
+					_app_ts_logout_async (hwnd);
+					break;
+				}
+
 				case IDM_TS_SYNCED:
 				{
 					_app_wg_listview_populate (hwnd);

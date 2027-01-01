@@ -139,6 +139,7 @@ VOID _app_message_localize (
 		_r_menu_setitemtextformat (hmenu, IDM_SETTINGS, FALSE, L"%s...\tF2", _r_locale_getstring (IDS_SETTINGS));
 		_r_menu_setitemtextformat (hmenu, IDM_ADD_FILE, FALSE, L"%s...", _r_locale_getstring (IDS_ADD_FILE));
 		_r_menu_setitemtextformat (hmenu, IDM_WG_IMPORT, FALSE, L"%s...", _r_locale_getstring (IDS_WG_IMPORT));
+		_r_menu_setitemtext (hmenu, IDM_TS_LOGIN, FALSE, _r_locale_getstring (IDS_TS_LOGIN));
 		_r_menu_setitemtextformat (hmenu, IDM_IMPORT, FALSE, L"%s...\tCtrl+O", _r_locale_getstring (IDS_IMPORT));
 		_r_menu_setitemtextformat (hmenu, IDM_EXPORT, FALSE, L"%s...\tCtrl+S", _r_locale_getstring (IDS_EXPORT));
 		_r_menu_setitemtextformat (hmenu, IDM_EXIT, FALSE, _r_locale_getstring (IDS_EXIT));
@@ -854,7 +855,17 @@ VOID _app_message_contextmenu (
 			_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_WG_NEW), L"..."));
 			_r_menu_additem (hmenu, IDM_WG_ADD, localized_string->buffer);
 
-			_r_menu_additem (hmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
+			_r_menu_addseparator (hmenu);
+
+			if (_app_ts_is_logged_in ())
+			{
+				_r_menu_additem (hmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
+				_r_menu_additem (hmenu, IDM_TS_LOGOUT, _r_locale_getstring (IDS_TS_LOGOUT));
+			}
+			else
+			{
+				_r_menu_additem (hmenu, IDM_TS_LOGIN, _r_locale_getstring (IDS_TS_LOGIN));
+			}
 
 			if (lpnmlv->iItem != INT_ERROR)
 			{

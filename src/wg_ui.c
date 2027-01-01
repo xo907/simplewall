@@ -471,7 +471,11 @@ VOID _app_wg_generatemenu (
 	_r_menu_addseparator (hsubmenu);
 	_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%s...", _r_locale_getstring (IDS_WG_IMPORT));
 	_r_menu_additem (hsubmenu, IDM_WG_IMPORT, buf);
-	_r_menu_additem (hsubmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
+
+	if (_app_ts_is_logged_in ())
+		_r_menu_additem (hsubmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
+	else
+		_r_menu_additem (hsubmenu, IDM_TS_LOGIN, _r_locale_getstring (IDS_TS_LOGIN));
 }
 
 VOID _app_wg_generaterulemenu (
@@ -540,7 +544,11 @@ VOID _app_wg_generaterulemenu (
 	}
 
 	_r_menu_addseparator (hsubmenu);
-	_r_menu_additem (hsubmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
+
+	if (_app_ts_is_logged_in ())
+		_r_menu_additem (hsubmenu, IDM_TS_REFRESH, _r_locale_getstring (IDS_TS_REFRESH));
+	else
+		_r_menu_additem (hsubmenu, IDM_TS_LOGIN, _r_locale_getstring (IDS_TS_LOGIN));
 }
 
 VOID _app_wg_command_ruletunnel (
